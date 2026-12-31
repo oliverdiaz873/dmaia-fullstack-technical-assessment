@@ -147,7 +147,11 @@ async function closeSubmission(
           confirmationCode: sim.confirmationCode,
           rejectionReason: sim.rejectionReason,
           responseDetail: diverged ? DIVERGED_RESPONSE_DETAIL : responseDetail,
-          responsePayload: { outcome: sim.outcome, replayedBySimulator: sim.replayedBySimulator },
+          responsePayload: {
+            outcome: sim.outcome,
+            replayedBySimulator: sim.replayedBySimulator,
+            ...(diverged ? { diverged: true } : {}),
+          },
         },
         tx,
       );
@@ -454,7 +458,7 @@ async function recoverPendingSubmission(
           responseDetail: diverged
             ? DIVERGED_RESPONSE_DETAIL
             : "Reconciliado por consulta (sin reenvío)",
-          responsePayload: { reconciled: true },
+          responsePayload: { reconciled: true, ...(diverged ? { diverged: true } : {}) },
         },
         tx,
       );
@@ -547,7 +551,32 @@ async function resendAbandonedOperation(
       if (latest === null || fresh === null) {
         throw new InvoiceNotFoundError();
       }
+      // L1: si el ganador persistió la misma clientRequestKey con otro
+      // requestHash, la clave se reutilizó con una solicitud diferente.
+      if (
+        clientRequestKey !== null &&
+        latest.clientRequestKey === clientRequestKey &&
+        latest.requestHash !== requestHash
+      ) {
+        throw new IdempotencyKeyReusedError();
+      }
       return { attempt: latest, invoice: fresh, replayed: false };
+    }
+    // L2: backstop de la unicidad [invoiceId, clientRequestKey]: la tx
+    // perdedora abortó; resolver replay/conflicto fuera de la tx, igual que
+    // en la creación inicial del intento.
+    if (clientRequestKey !== null && isPrismaUniqueViolation(error)) {
+      const winner = await findAttemptByClientRequestKey(pending.invoiceId, clientRequestKey);
+      if (winner !== null) {
+        if (winner.requestHash !== requestHash) {
+          throw new IdempotencyKeyReusedError();
+        }
+        const fresh = await findInvoiceByIdWithRelations(pending.invoiceId);
+        if (fresh === null) {
+          throw new InvoiceNotFoundError();
+        }
+        return { attempt: winner, invoice: fresh, replayed: true };
+      }
     }
     throw error;
   }
