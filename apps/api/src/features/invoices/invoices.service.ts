@@ -3,6 +3,7 @@ import { calculateInvoiceTotals, DEFAULT_TAX_RATE_BPS } from "@dmaia/shared";
 import {
   findOrCreateByNormalizedName,
   findCustomerById,
+  isCustomerUniqueViolation,
 } from "../customers/customers.repository.js";
 import {
   IdempotencyKeyReusedError,
@@ -33,6 +34,26 @@ import {
   type DraftLineInput,
   type PatchInvoiceInput,
 } from "./schemas.js";
+
+/**
+ * Reintenta la operación transaccional **una sola vez** solo si falló por la
+ * carrera de unicidad del cliente (`normalizedName`): en el segundo intento
+ * la fila ya existe y el `find-or-create` la encuentra. Cualquier otro error
+ * (incluido un `P2002` de otra entidad) se propaga sin reintentar. En PATCH,
+ * el reintento relee el estado/versión actuales, así que si la operación
+ * concurrente ganadora ya avanzó la versión, el reintento termina en
+ * `VERSION_CONFLICT` limpio.
+ */
+async function withCustomerUniqueRetry<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (isCustomerUniqueViolation(error)) {
+      return operation();
+    }
+    throw error;
+  }
+}
 
 export interface CreateDraftResult {
   invoice: InvoiceWithRelations;
@@ -101,8 +122,8 @@ export async function createDraft(input: CreateDraftInput): Promise<CreateDraftR
     return replayBefore;
   }
 
-  try {
-    return await prisma.$transaction(async (tx) => {
+  const executeCreate = () =>
+    prisma.$transaction(async (tx) => {
       const { order } = await createOrder(
         {
           rawText: parsed.rawText,
@@ -128,6 +149,9 @@ export async function createDraft(input: CreateDraftInput): Promise<CreateDraftR
       );
       return { invoice, replayed: false };
     });
+
+  try {
+    return await withCustomerUniqueRetry(executeCreate);
   } catch (error) {
     // Carrera concurrente con la misma clave HTTP: la tx perdedora aborta
     // por el @unique; fuera de ella se resuelve el replay/conflicto.
@@ -161,67 +185,72 @@ export async function patchInvoice(
 ): Promise<InvoiceWithRelations> {
   const parsed = patchInvoiceInputSchema.parse(input);
 
-  return prisma.$transaction(async (tx) => {
-    const current = await findInvoiceByIdWithRelations(id, tx);
-    if (current === null) {
-      throw new InvoiceNotFoundError();
-    }
-    if (current.status === "ACCEPTED") {
-      throw new InvoiceImmutableError();
-    }
-    if (current.status !== "DRAFT" && current.status !== "REJECTED") {
-      throw new InvoiceNotEditableError();
-    }
-    if (current.version !== parsed.expectedVersion) {
-      throw new VersionConflictError();
-    }
+  const executePatch = () =>
+    prisma.$transaction(async (tx) => {
+      const current = await findInvoiceByIdWithRelations(id, tx);
+      if (current === null) {
+        throw new InvoiceNotFoundError();
+      }
+      // Precedencia de guardas: IMMUTABLE (ACCEPTED) → NOT_EDITABLE
+      // (CONFIRMED / SUBMISSION_UNCERTAIN) → VERSION_CONFLICT.
+      if (current.status === "ACCEPTED") {
+        throw new InvoiceImmutableError();
+      }
+      if (current.status !== "DRAFT" && current.status !== "REJECTED") {
+        throw new InvoiceNotEditableError();
+      }
+      if (current.version !== parsed.expectedVersion) {
+        throw new VersionConflictError();
+      }
 
-    const customer =
-      parsed.customerName !== undefined
-        ? await findOrCreateByNormalizedName(parsed.customerName, tx)
-        : await findCustomerById(current.customerId, tx);
-    if (customer === null) {
-      throw new Error("Cliente de la factura no encontrado (FK inconsistente).");
-    }
+      const customer =
+        parsed.customerName !== undefined
+          ? await findOrCreateByNormalizedName(parsed.customerName, tx)
+          : await findCustomerById(current.customerId, tx);
+      if (customer === null) {
+        throw new Error("Cliente de la factura no encontrado (FK inconsistente).");
+      }
 
-    const taxMode = parsed.taxMode ?? current.taxMode;
-    const taxRateBps = parsed.taxRateBps ?? current.taxRateBps;
-    const lineInputs: DraftLineInput[] =
-      parsed.lines ??
-      current.lines.map((line) => ({
-        description: line.description,
-        quantity: line.quantity,
-        unitPriceCents: line.unitPriceCents,
-        discountBps: line.discountBps,
-        sortOrder: line.sortOrder,
-      }));
+      const taxMode = parsed.taxMode ?? current.taxMode;
+      const taxRateBps = parsed.taxRateBps ?? current.taxRateBps;
+      const lineInputs: DraftLineInput[] =
+        parsed.lines ??
+        current.lines.map((line) => ({
+          description: line.description,
+          quantity: line.quantity,
+          unitPriceCents: line.unitPriceCents,
+          discountBps: line.discountBps,
+          sortOrder: line.sortOrder,
+        }));
 
-    const totals = calculateInvoiceTotals({ taxMode, taxRateBps, lines: lineInputs });
+      const totals = calculateInvoiceTotals({ taxMode, taxRateBps, lines: lineInputs });
 
-    const count = await conditionalPatchInvoice(
-      id,
-      parsed.expectedVersion,
-      {
-        customerId: customer.id,
-        customerNameSnapshot: customer.name,
-        taxMode,
-        taxRateBps,
-        subtotalCents: totals.subtotalCents,
-        itbisCents: totals.itbisCents,
-        totalCents: totals.totalCents,
-      },
-      tx,
-    );
-    if (count !== 1) {
-      throw new VersionConflictError();
-    }
+      const count = await conditionalPatchInvoice(
+        id,
+        parsed.expectedVersion,
+        {
+          customerId: customer.id,
+          customerNameSnapshot: customer.name,
+          taxMode,
+          taxRateBps,
+          subtotalCents: totals.subtotalCents,
+          itbisCents: totals.itbisCents,
+          totalCents: totals.totalCents,
+        },
+        tx,
+      );
+      if (count !== 1) {
+        throw new VersionConflictError();
+      }
 
-    await replaceInvoiceLines(id, toLineData(lineInputs, totals.lines), tx);
+      await replaceInvoiceLines(id, toLineData(lineInputs, totals.lines), tx);
 
-    const updated = await findInvoiceByIdWithRelations(id, tx);
-    if (updated === null) {
-      throw new Error("Factura no encontrada tras el PATCH (inconsistente).");
-    }
-    return updated;
-  });
+      const updated = await findInvoiceByIdWithRelations(id, tx);
+      if (updated === null) {
+        throw new Error("Factura no encontrada tras el PATCH (inconsistente).");
+      }
+      return updated;
+    });
+
+  return withCustomerUniqueRetry(executePatch);
 }

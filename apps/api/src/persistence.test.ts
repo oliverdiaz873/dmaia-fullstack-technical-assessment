@@ -441,6 +441,71 @@ describe("B2: creación de borradores (servicio)", () => {
     expect(second.invoice.customerNameSnapshot).toBe("Ferretería Luna B2");
   });
 
+  it("rechaza sortOrder duplicados (explícitos o contra el default por índice) sin crear nada", async () => {
+    await expect(
+      createDraft({
+        rawText: "Pedido sortOrder duplicado B2",
+        customerName: "Cliente SortOrder B2",
+        taxMode: "EXCLUDED",
+        lines: [
+          { description: "a", quantity: 1, unitPriceCents: 100, sortOrder: 0 },
+          { description: "b", quantity: 1, unitPriceCents: 100, sortOrder: 0 },
+        ],
+      }),
+    ).rejects.toThrow(/sortOrder|únicos/i);
+    await expect(
+      createDraft({
+        rawText: "Pedido sortOrder colisión default B2",
+        customerName: "Cliente SortOrder B2",
+        taxMode: "EXCLUDED",
+        lines: [
+          { description: "a", quantity: 1, unitPriceCents: 100, sortOrder: 1 },
+          { description: "b", quantity: 1, unitPriceCents: 100 },
+        ],
+      }),
+    ).rejects.toThrow(/sortOrder|únicos/i);
+    expect(await prisma.order.count({ where: { rawText: "Pedido sortOrder duplicado B2" } })).toBe(
+      0,
+    );
+    expect(
+      await prisma.order.count({ where: { rawText: "Pedido sortOrder colisión default B2" } }),
+    ).toBe(0);
+  });
+
+  it("dos createDraft concurrentes con el mismo cliente nuevo: ambos exitosos, un solo cliente", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const results = await Promise.allSettled([
+      createDraft({
+        rawText: `Pedido concurrente A ${suffix}`,
+        customerName: `Carrera Cliente ${suffix}`,
+        taxMode: "EXCLUDED",
+        lines: [{ description: "ítem A", quantity: 1, unitPriceCents: 1000 }],
+      }),
+      createDraft({
+        rawText: `Pedido concurrente B ${suffix}`,
+        customerName: `carrera cliente ${suffix}`,
+        taxMode: "EXCLUDED",
+        lines: [{ description: "ítem B", quantity: 2, unitPriceCents: 2000 }],
+      }),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    expect(fulfilled).toHaveLength(2);
+    for (const result of fulfilled) {
+      trackCreated((result as PromiseFulfilledResult<CreateDraftResult>).value);
+    }
+    const invoices = fulfilled.map(
+      (r) => (r as PromiseFulfilledResult<CreateDraftResult>).value.invoice,
+    );
+    expect(invoices[0]?.id).not.toBe(invoices[1]?.id);
+    expect(invoices[0]?.customerId).toBe(invoices[1]?.customerId);
+    expect(
+      await prisma.customer.count({
+        where: { normalizedName: `carrera cliente ${suffix}` },
+      }),
+    ).toBe(1);
+  });
+
   it("findOrCreate concurrente del mismo cliente: una sola fila", async () => {
     const results = await Promise.all([
       findOrCreateByNormalizedName("Cliente Concurrente B2"),
@@ -501,6 +566,73 @@ describe("B2: PATCH de borradores", () => {
     expect(patched.subtotalCents).toBe(500000);
     expect(patched.itbisCents).toBe(90000);
     expect(patched.totalCents).toBe(590000);
+  });
+
+  it("PATCH con sortOrder duplicados: validación controlada y datos intactos", async () => {
+    const created = await createDraft({
+      rawText: "Pedido B2 sortOrder en patch",
+      customerName: "Cliente SortOrder Patch B2",
+      taxMode: "EXCLUDED",
+      lines: [{ description: "original", quantity: 1, unitPriceCents: 100000 }],
+    });
+    trackCreated(created);
+
+    await expect(
+      patchInvoice(created.invoice.id, {
+        expectedVersion: 1,
+        lines: [
+          { description: "a", quantity: 1, unitPriceCents: 100, sortOrder: 5 },
+          { description: "b", quantity: 1, unitPriceCents: 100, sortOrder: 5 },
+        ],
+      }),
+    ).rejects.toThrow(/sortOrder|únicos/i);
+
+    const after = await getInvoiceById(created.invoice.id);
+    expect(after.version).toBe(1);
+    expect(after.lines[0]?.description).toBe("original");
+  });
+
+  it("dos PATCH concurrentes hacia el mismo cliente nuevo: uno gana y el otro es VERSION_CONFLICT", async () => {
+    const created = await createDraft({
+      rawText: "Pedido B2 concurrencia patch cliente",
+      customerName: "Cliente Base Concurrencia B2",
+      taxMode: "EXCLUDED",
+      lines: [{ description: "base", quantity: 1, unitPriceCents: 100000 }],
+    });
+    trackCreated(created);
+    const suffix = randomUUID().slice(0, 8);
+
+    const outcomes = await Promise.allSettled([
+      patchInvoice(created.invoice.id, {
+        expectedVersion: 1,
+        customerName: `Carrera Patch ${suffix}`,
+        lines: [{ description: "ganadora A", quantity: 1, unitPriceCents: 100000 }],
+      }),
+      patchInvoice(created.invoice.id, {
+        expectedVersion: 1,
+        customerName: `carrera patch ${suffix}`,
+        lines: [{ description: "ganadora B", quantity: 1, unitPriceCents: 200000 }],
+      }),
+    ]);
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+    const rejected = outcomes.filter((o) => o.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: "VERSION_CONFLICT",
+    });
+
+    const winner = (
+      fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof patchInvoice>>>
+    ).value;
+    customerIds.push(winner.customerId);
+    expect(
+      await prisma.customer.count({ where: { normalizedName: `carrera patch ${suffix}` } }),
+    ).toBe(1);
+    const after = await getInvoiceById(created.invoice.id);
+    expect(after.version).toBe(2);
+    expect(after.customerId).toBe(winner.customerId);
+    expect(after.customerNameSnapshot).toBe(winner.customerNameSnapshot);
   });
 
   it("versión vencida: VERSION_CONFLICT y datos intactos", async () => {

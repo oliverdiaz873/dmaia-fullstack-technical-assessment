@@ -10,6 +10,27 @@ export const draftLineSchema = invoiceLineInputSchema.extend({
 export type DraftLineInput = z.infer<typeof draftLineSchema>;
 
 /**
+ * Arreglo de líneas con `sortOrder` únicos **tras** aplicar el default por
+ * índice (el servicio asigna `sortOrder = índice` cuando se omite): un
+ * duplicado explícito o una colisión con el default es error de validación
+ * controlado (Zod), nunca un `P2002` crudo de la BD.
+ */
+export const draftLinesArraySchema = z
+  .array(draftLineSchema)
+  .min(1)
+  .max(100)
+  .superRefine((lines, ctx) => {
+    const resolved = lines.map((line, index) => line.sortOrder ?? index);
+    if (new Set(resolved).size !== resolved.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Los sortOrder deben ser únicos por factura",
+        path: ["sortOrder"],
+      });
+    }
+  });
+
+/**
  * Entrada para crear un borrador completo (orden + cliente + factura + líneas)
  * en una sola transacción. Nunca incluye totales: los calcula el servidor (B1).
  */
@@ -18,8 +39,9 @@ export const createDraftInputSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
   customerName: z.string().trim().min(1).max(200),
   taxMode: taxModeSchema,
+  // Interno del servidor: ningún contrato HTTP debe exponerlo (B6 fijará 1800 bps).
   taxRateBps: z.number().int().min(0).max(10_000).optional(),
-  lines: z.array(draftLineSchema).min(1).max(100),
+  lines: draftLinesArraySchema,
 });
 
 export type CreateDraftInput = z.infer<typeof createDraftInputSchema>;
@@ -32,8 +54,9 @@ export const patchInvoiceInputSchema = z.object({
   expectedVersion: z.number().int().min(1),
   customerName: z.string().trim().min(1).max(200).optional(),
   taxMode: taxModeSchema.optional(),
+  // Interno del servidor: ningún contrato HTTP debe exponerlo (B6 fijará 1800 bps).
   taxRateBps: z.number().int().min(0).max(10_000).optional(),
-  lines: z.array(draftLineSchema).min(1).max(100).optional(),
+  lines: draftLinesArraySchema.optional(),
 });
 
 export type PatchInvoiceInput = z.infer<typeof patchInvoiceInputSchema>;
