@@ -74,3 +74,15 @@ export const confirmInvoiceInputSchema = z.object({
 });
 
 export type ConfirmInvoiceInput = z.infer<typeof confirmInvoiceInputSchema>;
+
+/**
+ * Entrada de submit (envío/reintento/recuperación al servicio externo):
+ * `expectedVersion` opcional (lock optimista si viene) y `clientRequestKey`
+ * (header HTTP `Idempotency-Key`, alcance por factura — ver api-design §submit).
+ */
+export const submitInvoiceInputSchema = z.object({
+  expectedVersion: z.number().int().min(1).optional(),
+  clientRequestKey: z.string().trim().min(1).max(128).optional(),
+});
+
+export type SubmitInvoiceInput = z.infer<typeof submitInvoiceInputSchema>;

@@ -106,3 +106,52 @@ export class InvoiceCounterNotInitializedError extends DomainError {
     );
   }
 }
+
+export class NotConfirmedError extends DomainError {
+  constructor() {
+    super("NOT_CONFIRMED", "Solo se puede enviar una factura en estado CONFIRMED o posterior.");
+  }
+}
+
+export class SubmissionInProgressError extends DomainError {
+  constructor() {
+    super("SUBMISSION_IN_PROGRESS", "Ya hay un envío en curso para esta factura.");
+  }
+}
+
+export class AlreadyAcceptedError extends DomainError {
+  constructor(confirmationCode: string | null) {
+    super(
+      "ALREADY_ACCEPTED",
+      "La factura ya fue aceptada por el servicio externo; no admite envíos nuevos.",
+      { confirmationCode },
+    );
+  }
+}
+
+export class NoCorrectionMadeError extends DomainError {
+  constructor() {
+    super(
+      "NO_CORRECTION_MADE",
+      "La factura fue rechazada y el contenido enviado no cambió: corrige el borrador antes de reenviar.",
+    );
+  }
+}
+
+export class ExternalKeyPayloadConflictError extends DomainError {
+  constructor() {
+    super(
+      "EXTERNAL_KEY_PAYLOAD_CONFLICT",
+      "La clave externa de la operación ya se usó con un contenido diferente.",
+    );
+  }
+}
+
+export class StateUncertainError extends DomainError {
+  constructor() {
+    super(
+      "STATE_UNCERTAIN",
+      "No se pudo determinar el resultado del envío anterior; la factura queda congelada. Reintenta la conciliación.",
+    );
+  }
+}
