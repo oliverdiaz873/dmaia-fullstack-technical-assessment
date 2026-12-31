@@ -56,6 +56,12 @@ Resultado: se localizaron los dos documentos originales (PDF de la prueba y Exce
 - B2: persistencia de pedidos, clientes y borradores (repositorios + servicios, totales solo-servidor con B1, `PATCH` transaccional con lock optimista y guardas por estado, errores de dominio con los códigos del catálogo de API) y su suite de integración ampliando `persistence.test.ts` (D2); clientes en `features/customers/` (D3); órdenes nacen `DRAFT_CREATED` (D5).
 - Mantener *merge commits* como práctica real de fusión y reflejarla en la documentación (D6); ramas de trabajo por PR sin fusionar por el asistente.
 
+## 2026-12-31 — Revisión independiente del PR #4 y correcciones (H1/M1)
+
+- H1: reintento de la transacción completa (una vez) ante la carrera de unicidad del cliente en `createDraft` y `patchInvoice`, identificado por el target `normalizedName` (nunca cualquier `P2002`); el reintento de PATCH relee la versión y devuelve `VERSION_CONFLICT` si perdió. Pruebas de concurrencia a nivel servicio (mismo cliente nuevo en altas y en PATCH).
+- M1: `sortOrder` únicos tras aplicar defaults, como error de validación controlado (Zod), en alta y PATCH.
+- M2/M3/L2 documentados: `taxRateBps` interno (B6 fijará 1800 bps sin exponerlo), replay de órdenes comparado por texto normalizado, y precedencia de guardas `IMMUTABLE → NOT_EDITABLE → VERSION_CONFLICT`.
+
 ## Pendiente
 
 - Registrar aquí los mandatos de la Etapa 4 en adelante (B3: parser de IA simulado; pruebas del set de casos, despliegue y video de entrega).

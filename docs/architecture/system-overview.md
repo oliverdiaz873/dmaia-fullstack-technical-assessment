@@ -32,6 +32,6 @@ Navegador ──▶ apps/web (Vite, :5173)
 ## Organización por funcionalidades (feature-based)
 
 - Frontend (`apps/web/src/features/`): `landing`, `orders`, `invoices`, `integrations`. Elementos comunes en `components/ui`, `components/layout`, `hooks`, `lib`, `styles` y `app/` (router y providers).
-- Backend (`apps/api/src/features/`): `orders`, `ai-parser`, `invoices`, `external-integration`. Cada feature agrupará routes/controllers/services/repositories/schemas/types/tests según se necesite.
+- Backend (`apps/api/src/features/`): `customers` (búsqueda/creación — B2), `orders`, `ai-parser`, `invoices`, `external-integration`. Cada feature agrupará routes/controllers/services/repositories/schemas/types/tests según se necesite.
 - Reglas: presentación, lógica de negocio y acceso a datos separados; sin lógica de negocio en controladores; persistencia encapsulada en repositorios; sin dependencias circulares ni abstracciones innecesarias.
 - Persistencia compartida: contratos y constantes entre apps en `packages/shared` (p. ej. `APP_NAME`); los esquemas Zod de dominio se agregarán ahí en la Etapa 4.
