@@ -20,7 +20,7 @@
     "build:shared": "npm run build -w @dmaia/shared",
     "build:api": "npm run build -w @dmaia/api",
     "build:web": "npm run build -w @dmaia/web",
-    "typecheck": "npm run typecheck -w @dmaia/shared && npm run typecheck -w @dmaia/api && npm run typecheck -w @dmaia/web && tsc --noEmit -p tsconfig.json",
+    "typecheck": "npm run build -w @dmaia/shared && npm run typecheck -w @dmaia/shared && npm run typecheck -w @dmaia/api && npm run typecheck -w @dmaia/web && tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
