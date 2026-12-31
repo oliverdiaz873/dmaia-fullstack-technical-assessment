@@ -380,11 +380,18 @@ export interface SubmissionMirrorData {
  * Espejos de la factura tras un veredicto o una congelación: estado,
  * `confirmationCode`/`lastRejectionReason` y `version++`. El `number` nunca
  * se toca (se conserva para siempre una vez asignado).
+ *
+ * `bumpVersion` (default `true`) permite congelar sin consumir versión:
+ * en la recuperación de un `PENDING` viejo, la tx1 marca
+ * `SUBMISSION_UNCERTAIN` con `bumpVersion:false` y el cierre posterior
+ * (veredicto, reenvío o `STATE_UNCERTAIN`) aplica el único `version++`
+ * de la mutación lógica completa.
  */
 export async function updateInvoiceSubmissionMirrors(
   id: string,
   data: SubmissionMirrorData,
   db: DbClient = prisma,
+  bumpVersion = true,
 ): Promise<void> {
   await db.invoice.update({
     where: { id },
@@ -394,7 +401,7 @@ export async function updateInvoiceSubmissionMirrors(
       ...(data.lastRejectionReason !== undefined
         ? { lastRejectionReason: data.lastRejectionReason }
         : {}),
-      version: { increment: 1 },
+      ...(bumpVersion ? { version: { increment: 1 } } : {}),
     },
   });
 }

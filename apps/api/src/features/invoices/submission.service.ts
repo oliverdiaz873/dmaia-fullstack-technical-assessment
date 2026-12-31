@@ -248,9 +248,16 @@ export async function submitInvoice(
             throw new SubmissionInProgressError();
           }
           // PENDING abandonado: congelar y recuperar (§6.2). La llamada de
-          // consulta al ledger ocurre fuera de tx.
+          // consulta al ledger ocurre fuera de tx. La congelación no consume
+          // versión: el cierre de la recuperación aplica el único version++
+          // (o el bump compensatorio de STATE_UNCERTAIN).
           if (invoice.status === "CONFIRMED") {
-            await updateInvoiceSubmissionMirrors(invoiceId, { status: "SUBMISSION_UNCERTAIN" }, tx);
+            await updateInvoiceSubmissionMirrors(
+              invoiceId,
+              { status: "SUBMISSION_UNCERTAIN" },
+              tx,
+              false,
+            );
           }
           return { kind: "recover_pending" as const, pending: latest };
         }
@@ -394,7 +401,19 @@ async function recoverPendingSubmission(
   clientRequestKey: string | null,
   requestHash: string,
 ): Promise<SubmitInvoiceResult> {
-  const ledger = await consultOperation(pending.externalIdempotencyKey).catch(() => {
+  const ledger = await consultOperation(pending.externalIdempotencyKey).catch(async () => {
+    // Consulta indeterminada: la factura queda congelada en
+    // SUBMISSION_UNCERTAIN y esta mutación lógica consume su única
+    // version++ (la congelación de tx1 se hizo con bumpVersion:false).
+    await prisma.$transaction(async (tx) => {
+      await lockInvoiceRow(pending.invoiceId, tx);
+      await updateInvoiceSubmissionMirrors(
+        pending.invoiceId,
+        { status: "SUBMISSION_UNCERTAIN" },
+        tx,
+        true,
+      );
+    });
     throw new StateUncertainError();
   });
   if (ledger === null) {
