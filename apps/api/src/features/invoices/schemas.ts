@@ -60,3 +60,17 @@ export const patchInvoiceInputSchema = z.object({
 });
 
 export type PatchInvoiceInput = z.infer<typeof patchInvoiceInputSchema>;
+
+/**
+ * Entrada de confirmación: `expectedVersion` (lock optimista) y
+ * `acknowledgeDuplicate` para aceptar el aviso `POSSIBLE_DUPLICATE`.
+ * `idempotencyKey` llega del header HTTP `Idempotency-Key` (opcional en el
+ * contrato; el cliente web siempre la envía).
+ */
+export const confirmInvoiceInputSchema = z.object({
+  expectedVersion: z.number().int().min(1),
+  acknowledgeDuplicate: z.boolean().optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+});
+
+export type ConfirmInvoiceInput = z.infer<typeof confirmInvoiceInputSchema>;
