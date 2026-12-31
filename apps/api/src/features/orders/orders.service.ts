@@ -18,7 +18,16 @@ import {
 
 import { toLineData, withCustomerUniqueRetry } from "../invoices/invoices.service.js";
 import { isPrismaUniqueViolation, prisma } from "../../lib/prisma.js";
-import { createOrder, findOrderByIdempotencyKey, hashOrderText } from "./orders.repository.js";
+import {
+  createOrder,
+  findOrderByIdempotencyKey,
+  findOrderWithInvoice,
+  hashOrderText,
+  listOrdersByStatus,
+  type OrderWithInvoice,
+} from "./orders.repository.js";
+import { OrderNotFoundError } from "../errors.js";
+import type { ListOrdersQuery } from "./http.schemas.js";
 
 /**
  * Entrada de la orquestación parser→persistencia (B3.2). Sin endpoints HTTP:
@@ -216,4 +225,22 @@ export async function submitOrder(input: SubmitOrderInput): Promise<SubmitOrderR
     }
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Lecturas HTTP (B6.1): listados y detalle. Sin lógica de negocio nueva.
+// ---------------------------------------------------------------------------
+
+/** Listado paginado de órdenes, opcionalmente filtrado por estado. */
+export async function listOrders(query: ListOrdersQuery): Promise<Order[]> {
+  return listOrdersByStatus(query.status, { limit: query.limit, offset: query.offset });
+}
+
+/** Orden con su factura (o `null`); `OrderNotFoundError` si no existe. */
+export async function getOrderDetail(id: string): Promise<OrderWithInvoice> {
+  const order = await findOrderWithInvoice(id);
+  if (order === null) {
+    throw new OrderNotFoundError();
+  }
+  return order;
 }

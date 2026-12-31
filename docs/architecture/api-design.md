@@ -1,12 +1,18 @@
-# Diseño de la API — Etapa 2.1 (definitivo, no implementado)
+# Diseño de la API — Etapa 2.1 (definitivo)
 
-> **Estado: contratos definitivos de diseño. Solo está implementado `GET /api/health` (Etapa 1); el resto es diseño para etapas posteriores, sin código todavía.** Diseño de datos asociado: [database-design.md](database-design.md).
+> **Estado: contratos definitivos de diseño. Implementado hasta B6.1: `GET /api/health` y la fundación HTTP (`/api/v1`, middleware de errores, validación de `Idempotency-Key`, schemas estrictos, DTOs y helpers de lectura). Los endpoints de negocio listados abajo se implementan en B6.2–B6.4.** Diseño de datos asociado: [database-design.md](database-design.md).
 
 ## Convenciones
 
+- **Prefijo versionado `/api/v1`** para todos los endpoints de negocio (decidido en B6.1); las rutas se organizarán por feature en `src/features/*` y compartirán la infraestructura de `src/lib/http/`.
 - **Dinero:** siempre centavos enteros (`unitPriceCents`, `subtotalCents`, `itbisCents`, `totalCents`); porcentajes en puntos básicos (`discountBps`, `taxRateBps`). Ningún monto viaja como `float` de JSON.
 - **Validación:** Zod en la frontera (esquemas compartidos en `packages/shared`). Límites: `rawText` 1–2000 caracteres; ≥1 línea (máx. 100); `quantity` 1…1 000 000; `unitPriceCents` ≥ 0 y totales dentro del límite `Int` de PostgreSQL; `discountBps` 0…10000.
-- **Errores:** sobre `{ "error": { "code": "...", "message": "...", "details": {...} } }`. Los veredictos del servicio externo simulado (aceptada/rechazada/sin respuesta) son **resultados de negocio en respuestas 200/201**, no errores HTTP.
+- **Errores:** sobre `{ "error": { "code": "...", "message": "...", "details": {...} } }`. Los veredictos del servicio externo simulado (aceptada/rechazada/sin respuesta) son **resultados de negocio en respuestas 200/201**, no errores HTTP. Implementado en B6.1 (`src/lib/http/error-handler.ts`): errores de dominio → su código HTTP del catálogo; `ZodError` → 422 `VALIDATION_ERROR` con `details.issues` sanitizadas (ruta/código/mensaje, sin valores recibidos); errores Prisma y desconocidos → 500 `INTERNAL_ERROR` genérico sin stack traces ni detalles internos; rutas `/api/*` no registradas → 404 `NOT_FOUND` uniforme.
+- **Body:** `express.json()` con límite de **100 KB**; cuerpos inválidos o excedidos → 400/413 `VALIDATION_ERROR` sin detalles internos.
+- **`Idempotency-Key`:** solo por header (nunca en el body), opcional; si está presente debe ser no vacía (tras trim) y ≤128 caracteres — en caso contrario 422 `VALIDATION_ERROR` (`src/lib/http/idempotency-key.ts`).
+- **Schemas HTTP estrictos:** los contratos de body/query usan `.strict()` y son más estrechos que los schemas de servicio — rechazan `taxRateBps`, `parseSource`, estados internos, `number`, claves de idempotencia en el body y cualquier campo no declarado. Viven en `src/features/<feature>/http.schemas.ts`.
+- **DTOs/serializadores:** `src/features/<feature>/http.dto.ts` proyectan solo los campos del contrato; nunca exponen `textHash`, `idempotencyKey`, `parseSource`, `parsedPayload`, `customerId`, `taxRateBps`, `signatureHash`, `confirmationRequestHash`, `confirmationIdempotencyKey`, `clientRequestKey`, `requestHash` ni `responsePayload` crudo.
+- **Paginación MVP:** `{items, limit, offset}` con `limit` por defecto 50 (máx. 100) y `offset` ≥ 0; orden determinista por fecha descendente con desempate por `id` (`src/lib/http/pagination.ts`).
 - **Concurrencia:** toda mutación de factura exige `expectedVersion` (lock optimista); conflicto → 409 `VERSION_CONFLICT`.
 - **`taxRateBps` no se acepta del cliente:** es un parámetro interno del servidor (snapshot); la capa HTTP fijará siempre 1800 bps (18 %) al crear/actualizar, sin exponer el campo en ningún contrato.
 - **Texto libre = dato:** `rawText` nunca se interpreta como instrucción del sistema (prompt injection): entra al parser y sale como campos estructurados validados, o queda en auditoría si es ambiguo/seguro-bloqueado.
@@ -82,7 +88,7 @@ Idempotencia del submit (B5): cada intento guarda `requestHash = SHA-256({invoic
 
 Replay en reconciliación sin reenvío (B1): cuando la recuperación de un `PENDING` viejo se resuelve por consulta al ledger **sin crear intento nuevo**, la `clientRequestKey` de esa solicitud se persiste en el intento reconciliado **solo si este no tenía clave propia** (nunca se sobrescribe la del remitente original, que sigue siendo replayable por sí misma). Con ella persistida, el reintento idéntico hace replay del intento reconciliado. Si el intento ya estaba claveado, la clave nueva no se persiste: el replay no aplica a esa solicitud y su reintento obtiene el guardia de estado determinista (`ALREADY_ACCEPTED`/`STATE_UNCERTAIN`), nunca un error de unicidad ni un duplicado.
 
-Contenido divergente durante el envío: PATCH y submit están serializados por el bloqueo de fila, y ambos cierres (envío y reconciliación) **re-verifican el `payloadHash` de la factura** dentro de la tx de cierre. Si el contenido actual difiere del enviado (solo posible burlando la serialización), el intento conserva su **veredicto real de transporte** pero la factura queda `SUBMISSION_UNCERTAIN` con `responseDetail` de divergencia — nunca `ACCEPTED`/`REJECTED` sobre contenido distinto. Es un estado terminal para la automatización (no editable ni re-enviable); la resolución es operativa/manual.
+Contenido divergente durante el envío: PATCH y submit están serializados por el bloqueo de fila, y ambos cierres (envío y reconciliación) **re-verifican el `payloadHash` de la factura** dentro de la tx de cierre. Si el contenido actual difiere del enviado (solo posible burlando la serialización), el intento conserva su **veredicto real de transporte** pero la factura queda `SUBMISSION_UNCERTAIN` con `responseDetail` de divergencia — nunca `ACCEPTED`/`REJECTED` sobre contenido distinto. Desde B6.1 el intento registra además `responsePayload.diverged: true` de forma estructurada (flag consultable, no solo el texto). Es un estado terminal para la automatización (no editable ni re-enviable); la resolución es operativa/manual.
 
 | Estado de la factura | Qué hace |
 |---|---|
@@ -112,6 +118,7 @@ Historial completo ordenado por `sentAt`: cada intento con `id`, `externalIdempo
 |---|---|---|
 | `VALIDATION_ERROR` | 422 | Payload inválido (Zod), montos irreparables o desbordados. |
 | `NOT_FOUND` | 404 | Orden/factura inexistente. |
+| `ORDER_WITHOUT_INVOICE` | 409 | La orden existe pero no tiene factura asociada (añadido al catálogo público en B6.1). |
 | `VERSION_CONFLICT` | 409 | `expectedVersion` vencida (alguien más modificó). |
 | `INVALID_STATE` | 409 | La acción no aplica al estado actual (p. ej. reconfirmar). |
 | `NOT_EDITABLE` | 409 | PATCH sobre factura `CONFIRMED`/`SUBMISSION_UNCERTAIN`. |

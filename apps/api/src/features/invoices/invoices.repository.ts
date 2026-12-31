@@ -77,6 +77,66 @@ export async function findInvoiceByOrderId(
   return db.invoice.findUnique({ where: { orderId }, include: invoiceInclude });
 }
 
+// ---------------------------------------------------------------------------
+// Lecturas HTTP (B6.1): listados paginados e historial de intentos.
+// ---------------------------------------------------------------------------
+
+export interface ListInvoicesFilter {
+  status?: InvoiceStatus;
+  limit: number;
+  offset: number;
+}
+
+/** Columnas del resumen de listado: sin líneas ni campos internos. */
+const invoiceSummarySelect = {
+  id: true,
+  orderId: true,
+  number: true,
+  status: true,
+  customerNameSnapshot: true,
+  taxMode: true,
+  currency: true,
+  subtotalCents: true,
+  itbisCents: true,
+  totalCents: true,
+  version: true,
+  confirmedAt: true,
+  createdAt: true,
+} satisfies Prisma.InvoiceSelect;
+
+export type InvoiceSummaryRow = Prisma.InvoiceGetPayload<{ select: typeof invoiceSummarySelect }>;
+
+/**
+ * Listado paginado de facturas (B6.1), opcionalmente filtrado por estado.
+ * Orden determinista: `createdAt` descendente con `id` como desempate.
+ */
+export async function listInvoices(
+  filter: ListInvoicesFilter,
+  db: DbClient = prisma,
+): Promise<InvoiceSummaryRow[]> {
+  return db.invoice.findMany({
+    where: filter.status === undefined ? {} : { status: filter.status },
+    select: invoiceSummarySelect,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: filter.limit,
+    skip: filter.offset,
+  });
+}
+
+/**
+ * Historial completo de intentos de envío de una factura, en orden
+ * cronológico (`sentAt` ascendente; `createdAt` como desempate estable).
+ */
+export async function listAttemptsByInvoice(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<ExternalAttempt[]> {
+  return db.externalAttempt.findMany({
+    where: { invoiceId },
+    orderBy: [{ sentAt: "asc" }, { createdAt: "asc" }],
+  });
+}
+
 /** Busca la factura que tenga persistida esta clave HTTP de confirmación. */
 export async function findInvoiceByConfirmationKey(
   confirmationIdempotencyKey: string,
