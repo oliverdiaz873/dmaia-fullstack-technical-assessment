@@ -19,6 +19,36 @@ Resultado: se localizaron los dos documentos originales (PDF de la prueba y Exce
 - No mover ni duplicar los documentos originales; conservar sus nombres reales.
 - Informe final y espera de aprobación antes del diseño de BD y el desarrollo funcional.
 
+## 2026-12-31 — Etapa 2: Diseño de datos y contratos (solo análisis)
+
+- Diseñar la BD PostgreSQL/Prisma y los contratos API sin implementar funcionalidades: pedidos y borradores, clientes y líneas, dinero en centavos con ITBIS del 18 %, numeración consecutiva y estados, servicio externo simulado (aceptada/rechazada/sin respuesta), historial de intentos, reintentos idempotentes, corrección de rechazadas conservando el número, protección ante doble confirmación/concurrencia y tratamiento de pedidos ambiguos o maliciosos.
+- Reglas: sin `float` para dinero; distinguir estado de factura vs. estado de intento; idempotencia técnica ≠ advertencia de posible duplicado; no inventar requisitos fiscales ajenos al enunciado.
+
+## 2026-12-31 — Etapas 2.1 y 2.2: refinamiento del diseño
+
+- Resolver la idempotencia del servicio externo ante respuesta perdida (misma clave externa en reintentos, replay sin reprocesar, conflicto si cambia el payload, operación nueva tras corregir una rechazada) y distinguir identificador de intento, clave externa y clave HTTP.
+- Definir la recuperación segura de intentos `PENDING` abandonados (consultar el ledger del simulador antes de reenviar; si es indeterminado, congelar sin asumir).
+- Precisar la consistencia de cliente en `PATCH` (id + snapshot atómicos), la numeración al confirmar (una sola vez, conservada en correcciones/reintentos) y aprobar las decisiones de dominio del MVP (cantidad entera positiva, descuento por línea en bps, ITBIS por factura en enteros, duplicados a 30 días con reconocimiento, `Customer` mínima + snapshot, aclaración = orden nueva, simulador determinista sin DGII real, envío sincrónico con persistencia previa, sin borrado de facturas).
+- Refinar el caso descubierto de formatos numéricos dominicanos: normalizador a centavos enteros sin `parseFloat`, con advertencia o aclaración ante ambigüedad, nunca silencio.
+- Definir obligatoriedad/alcance de las claves HTTP (`Order.idempotencyKey` global por endpoint; `clientRequestKey` por factura; opcionales en el contrato, exigidas por disciplina del cliente web), validar la sintaxis del esquema con Prisma 6.19.3 y especificar la garantía de concurrencia del simulador ante una misma clave externa simultánea (mutex por clave + ledger con PK única).
+
+## 2026-12-31 — Etapa 3 y 3.1: persistencia
+
+- Trasladar el esquema aprobado a `schema.prisma`, validarlo (Prisma 6.19.3), verificar la conexión con PostgreSQL local **sin tocar bases ajenas**, crear la migración inicial, implementar el seed idempotente del `InvoiceCounter` y añadir pruebas de persistencia (relaciones, únicos, transacciones/rollback).
+- Detenerse si la conexión exigiera acciones destructivas: verificado que no había credenciales locales utilizables (SCRam sin contraseña, sin `pgpass`), así que la migración se generó offline y quedó sin aplicar en local.
+- Incorporar las restricciones CHECK monetarias al SQL de la migración (importes no negativos y `total = subtotal + itbis`, cantidades positivas, descuentos 0–10000 bps, intentos positivos, contador/versión >= 1) tras comprobar que Prisma 6.19.3 no soporta `@@check` nativo.
+
+## 2026-12-31 — Publicación en GitHub, CI y PR #1
+
+- Preparar el repo público excluyendo los documentos originales del historial (reescritura del commit inicial con email *noreply* de la cuenta) conservándolos solo en local.
+- Crear `.github/workflows/ci.yml` (jobs `verify` e `integration` con PostgreSQL temporal), separar `test:unit`/`test:integration` y proteger `main` (PR obligatorio + checks de CI).
+- Flujo aplicado: creación del repo público, push de `main` y de la rama, PR #1 (merge commit, no squash), arreglo de CI (`typecheck` construyendo antes `@dmaia/shared`) y borrado de la rama remota tras fusionar.
+
+## 2026-12-31 — Auditoría pre-Etapa 4 e higiene documental
+
+- Auditar de solo lectura el repositorio completo (Git/CI, arquitectura, Prisma/migración/CHECKs, API, facturación, idempotencia/concurrencia, seguridad, frontend, pruebas y documentación) distinguiendo lo verificado, las inconsistencias y lo pendiente de la Etapa 4.
+- Aplicar solo correcciones de higiene: `.gitattributes` (`* text=auto eol=lf`), banners de estado desactualizados en `system-overview.md`, `database-design.md` y `ai-usage.md`, ruta relativa en este registro y este epígrafe. Sin cambios de código, esquema, migraciones ni reglas de negocio.
+
 ## Pendiente
 
-- Registrar aquí los mandatos de las etapas siguientes (diseño de BD, desarrollo funcional, pruebas del set, despliegue y video).
+- Registrar aquí los mandatos de la Etapa 4 en adelante (desarrollo funcional, pruebas del set de casos, despliegue y video de entrega).
