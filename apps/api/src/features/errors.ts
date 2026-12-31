@@ -35,6 +35,12 @@ export class OrderNotFoundError extends DomainError {
   }
 }
 
+export class OrderWithoutInvoiceError extends DomainError {
+  constructor() {
+    super("ORDER_WITHOUT_INVOICE", "La orden existe pero no tiene factura asociada.");
+  }
+}
+
 export class VersionConflictError extends DomainError {
   constructor() {
     super("VERSION_CONFLICT", "La versión esperada no coincide con la versión actual.");
