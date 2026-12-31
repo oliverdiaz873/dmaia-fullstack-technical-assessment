@@ -1,13 +1,13 @@
 # Instalación y configuración local
 
-> **Estado: Etapa 1.** Comandos verificados en Windows (PowerShell) con Node 24.
-> La aplicación todavía no incluye funcionalidades de negocio: solo arranca la página inicial (esqueleto) y la API con `GET /api/health`.
+> **Estado: Etapas 1–3.** Comandos verificados en Windows (PowerShell) con Node 24.
+> La aplicación todavía no incluye funcionalidades de negocio: solo arranca la página inicial (esqueleto) y la API con `GET /api/health`. La persistencia (esquema Prisma, migración inicial, seed y pruebas) está preparada; la migración aún no se ha aplicado en ninguna PostgreSQL local (ver «Notas por etapa»).
 
 ## Requisitos
 
 - Node.js ≥ 20.19 (probado con v24.x) y npm ≥ 10.
 - Git.
-- PostgreSQL accesible **solo cuando se implemente la base de datos** (etapa posterior). Prisma puede generar el cliente sin conexión; las migraciones requieren una BD real.
+- PostgreSQL accesible para aplicar la migración inicial y correr las pruebas de persistencia (`test:integration`). Prisma puede generar/validar el cliente sin conexión; aplicar migraciones requiere una BD real con una `DATABASE_URL` válida.
 - Opcional: GitHub CLI para publicar el repositorio al final.
 
 ## Instalación
@@ -23,6 +23,11 @@ Copy-Item apps\api\.env.example apps\api\.env
 
 # 3. Generar el cliente de Prisma (no requiere conexión a la BD)
 npm run prisma:generate
+
+# 4. (Opcional, con una PostgreSQL disponible) aplicar la migración inicial
+#    y sembrar el contador — desde apps/api, con DATABASE_URL válida en .env:
+#    npx prisma migrate deploy
+#    npm run prisma:seed
 ```
 
 ## Desarrollo
@@ -43,11 +48,13 @@ npm run typecheck      # TypeScript strict en todo el proyecto
 npm run lint           # ESLint
 npm run format         # Prettier (escribir)
 npm run format:check   # Prettier (solo comprobar)
-npm run test           # Vitest (shared + api + web)
+npm run test           # Vitest completo en local (shared + api + web; persistencia requiere BD)
+npm run test:unit      # Vitest unitarias sin BD (shared + web + API)
+npm run test:integration # Persistencia (requiere PostgreSQL + migración aplicada; ver testing.md)
 npm run test:e2e       # Playwright (requiere navegador; ver testing.md)
 ```
 
 ## Notas por etapa
 
-- No hay modelos de Prisma ni migraciones todavía: `npm run prisma:migrate` existe como script pero **no debe ejecutarse** hasta aprobar el diseño de BD y tener una conexión válida.
+- El esquema Prisma (7 modelos) y la migración inicial ya existen (Etapa 3), con restricciones CHECK en el SQL. La migración se generó offline y **aún no se ha aplicado** en ninguna PostgreSQL: `npm run prisma:migrate` (`migrate dev`) requiere una conexión válida y no se usa en CI (ahí se usa `migrate deploy`); el seed del contador es idempotente (`npm run prisma:seed`).
 - No commitees `.env`: ya está ignorado por Git; solo se versiona `.env.example`.

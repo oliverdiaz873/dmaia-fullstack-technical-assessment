@@ -1,10 +1,8 @@
-// Esquema inicial de Prisma — Etapa 1 (solo configuración).
-//
-// Generador y fuente de datos PostgreSQL configurados.
-// TODAVÍA SIN MODELOS: el diseño de la base de datos (entidades, relaciones
-// y restricciones) se aprobará en la siguiente etapa; ver
-// docs/architecture/database-design.md (propuesta pendiente).
-// No se han ejecutado migraciones ni hay conexión verificada a una BD real.
+// Esquema de persistencia — Etapa 3.
+// Traslada la propuesta definitiva de docs/architecture/database-design.md §10
+// (validada con Prisma CLI 6.19.3). Migración inicial PENDIENTE: requiere una
+// conexión PostgreSQL local válida (ver DATABASE_URL en .env); no se ha aplicado
+// ninguna migración todavía.
 
 generator client {
   provider = "prisma-client-js"
@@ -13,4 +11,162 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+}
+
+enum OrderStatus {
+  DRAFT_CREATED
+  NEEDS_CLARIFICATION
+  BLOCKED_UNSAFE
+  PARSE_FAILED
+}
+
+enum ParseSource {
+  SIMULATED
+  AI_API
+}
+
+enum TaxMode {
+  EXCLUDED
+  INCLUDED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  CONFIRMED
+  SUBMISSION_UNCERTAIN
+  REJECTED
+  ACCEPTED
+}
+
+enum AttemptStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  NO_RESPONSE
+  ABANDONED
+}
+
+enum SimulatedOutcome {
+  ACCEPTED
+  REJECTED
+}
+
+model Customer {
+  id             String   @id @default(cuid())
+  name           String
+  normalizedName String   @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  invoices       Invoice[]
+  @@map("customers")
+}
+
+model Order {
+  id                String      @id @default(cuid())
+  rawText           String
+  textHash          String
+  idempotencyKey    String?     @unique
+  status            OrderStatus
+  parseSource       ParseSource @default(SIMULATED)
+  parsedPayload     Json?
+  warnings          Json?
+  clarificationNote String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  invoice           Invoice?
+  @@index([status, createdAt])
+  @@index([textHash])
+  @@map("orders")
+}
+
+model Invoice {
+  id                         String        @id @default(cuid())
+  orderId                    String        @unique
+  order                      Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customerId                 String
+  customer                   Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customerNameSnapshot       String
+  number                     Int?          @unique
+  status                     InvoiceStatus @default(DRAFT)
+  taxMode                    TaxMode       @default(EXCLUDED)
+  taxRateBps                 Int           @default(1800)
+  currency                   String        @default("DOP")
+  subtotalCents              Int           @default(0)
+  itbisCents                 Int           @default(0)
+  totalCents                 Int           @default(0)
+  version                    Int           @default(1)
+  confirmationIdempotencyKey String?       @unique
+  confirmationRequestHash    String?
+  confirmationCode           String?       @unique
+  lastRejectionReason        String?
+  signatureHash              String?
+  duplicateAcknowledged      Boolean       @default(false)
+  confirmedAt                DateTime?
+  createdAt                  DateTime      @default(now())
+  updatedAt                  DateTime      @updatedAt
+  lines                      InvoiceLine[]
+  attempts                   ExternalAttempt[]
+  @@index([status, createdAt])
+  @@index([customerId, createdAt])
+  @@index([signatureHash])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id             String  @id @default(cuid())
+  invoiceId      String
+  invoice        Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  description    String
+  quantity       Int
+  unitPriceCents Int
+  discountBps    Int     @default(0)
+  lineTotalCents Int
+  sortOrder      Int     @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  @@unique([invoiceId, sortOrder])
+  @@index([invoiceId])
+  @@map("invoice_lines")
+}
+
+model ExternalAttempt {
+  id                     String        @id @default(cuid())
+  invoiceId              String
+  invoice                Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  externalIdempotencyKey String
+  attemptNumber          Int
+  clientRequestKey       String?
+  status                 AttemptStatus @default(PENDING)
+  payloadHash            String
+  confirmationCode       String?
+  rejectionReason        String?
+  responseDetail         String?
+  responsePayload        Json?
+  sentAt                 DateTime      @default(now())
+  respondedAt            DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  @@unique([externalIdempotencyKey, attemptNumber])
+  @@unique([invoiceId, clientRequestKey])
+  @@index([invoiceId, sentAt])
+  @@index([externalIdempotencyKey])
+  @@index([status, sentAt])
+  @@map("external_attempts")
+}
+
+model SimulatedExternalOperation {
+  externalIdempotencyKey String           @id
+  payloadHash            String
+  outcome                SimulatedOutcome
+  confirmationCode       String?
+  rejectionReason        String?
+  processedAt            DateTime         @default(now())
+  @@map("simulated_external_operations")
+}
+
+model InvoiceCounter {
+  id         Int      @id @default(1)
+  nextNumber Int      @default(1)
+  updatedAt  DateTime @updatedAt
+  @@map("invoice_counters")
 }

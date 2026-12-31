@@ -7,7 +7,7 @@
 - Inspeccionar el proyecto y los documentos de `docs/` sin crear, editar, eliminar ni instalar nada.
 - Entregar informe breve: estado, documentos, tecnologías, riesgos y recomendaciones. Esperar aprobación.
 
-Resultado: se localizaron los dos documentos originales (PDF de la prueba y Excel del set de pruebas) en `C:\Users\dell\Desktop\dmaia-fullstack-technical-assessment\docs\`, sin código previo.
+Resultado: se localizaron los dos documentos originales (PDF de la prueba y Excel del set de pruebas) en la carpeta `docs/` del proyecto, sin código previo.
 
 ## 2026-12-31 — Etapa 1: Inicialización del proyecto
 

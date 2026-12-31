@@ -1,28 +1,117 @@
-# Diseño de la API
+# Diseño de la API — Etapa 2.1 (definitivo, no implementado)
 
-> **Estado: Etapa 1 — único endpoint implementado: `GET /api/health`.**
-> El resto son contratos *previstos* para etapas posteriores; no existen todavía.
+> **Estado: contratos definitivos de diseño. Solo está implementado `GET /api/health` (Etapa 1); el resto es diseño para etapas posteriores, sin código todavía.** Diseño de datos asociado: [database-design.md](database-design.md).
 
-## Implementado
+## Convenciones
 
-| Método | Ruta | Descripción | Respuesta |
+- **Dinero:** siempre centavos enteros (`unitPriceCents`, `subtotalCents`, `itbisCents`, `totalCents`); porcentajes en puntos básicos (`discountBps`, `taxRateBps`). Ningún monto viaja como `float` de JSON.
+- **Validación:** Zod en la frontera (esquemas compartidos en `packages/shared`). Límites: `rawText` 1–2000 caracteres; ≥1 línea (máx. 100); `quantity` 1…1 000 000; `unitPriceCents` ≥ 0 y totales dentro del límite `Int` de PostgreSQL; `discountBps` 0…10000.
+- **Errores:** sobre `{ "error": { "code": "...", "message": "...", "details": {...} } }`. Los veredictos del servicio externo simulado (aceptada/rechazada/sin respuesta) son **resultados de negocio en respuestas 200/201**, no errores HTTP.
+- **Concurrencia:** toda mutación de factura exige `expectedVersion` (lock optimista); conflicto → 409 `VERSION_CONFLICT`.
+- **Texto libre = dato:** `rawText` nunca se interpreta como instrucción del sistema (prompt injection): entra al parser y sale como campos estructurados validados, o queda en auditoría si es ambiguo/seguro-bloqueado.
+
+## Las tres idempotencias en HTTP
+
+| Operación | Header `Idempotency-Key` | Clave **externa** (interna al envío) | Replay misma solicitud HTTP |
 |---|---|---|---|
-| GET | `/api/health` | Verificación de que la API responde. | `200 { "status": "ok" }` |
+| `POST /api/orders` | **Opcional** en el contrato (el cliente web siempre la envía) → `Order.idempotencyKey`, único **global** para este endpoint | — | Devuelve la misma orden (200). Misma clave + `rawText` distinto (`textHash` ≠) → 409 `IDEMPOTENCY_KEY_REUSED`. Sin clave: no hay deduplicación HTTP (cada llamada crea una orden). |
+| `POST /api/invoices/:id/confirm` | Sí → `confirmationIdempotencyKey` + `confirmationRequestHash` | — | Devuelve la factura ya confirmada, sin nuevo número. Misma clave + hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`. |
+| `POST /api/invoices/:id/submit` | **Opcional** en el contrato (el cliente web siempre envía una nueva por acción) → `ExternalAttempt.clientRequestKey`, único **por factura** | Generada por el servidor (`ext_<nº>_op<n>`): **estable en reintentos** de la misma operación; nueva tras corrección | Devuelve el intento existente (200, con precedencia sobre las guardas de estado). Misma clave en esta factura + distinto payload → 409. Un reintento *deliberado* usa clave HTTP nueva pero la **misma clave externa**. Sin clave HTTP: cada llamada es independiente y protege solo la clave externa. |
 
-## Previsto (no implementado)
+**Obligatoriedad de las claves HTTP:** el contrato las acepta opcionales — el servidor nunca inventa la clave del cliente y, sin header, persiste `NULL` sin deduplicación HTTP (quedan las guardas de negocio). El cliente web las envía siempre (UUID nuevo por acción intencional): con header presente se validan (no vacías, máx. 128 caracteres) y se hacen cumplir en su alcance — global por endpoint en `POST /api/orders`, por factura en `submit`. Detalle y precedencia de replay en database-design §6.1 y §6.3.
 
-| Método | Ruta prevista | Propósito previsto |
+## Endpoints
+
+### `POST /api/orders`
+```json
+// Headers: Idempotency-Key: <uuid> (opcional en el contrato; el cliente web siempre lo envía)
+// Body:
+{ "rawText": "Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una y 1 mesa a RD$4,000, más ITBIS." }
+```
+`201` (primera vez) / `200` (replay HTTP):
+```json
+{
+  "order": { "id": "…", "status": "DRAFT_CREATED", "warnings": [], "clarificationNote": null },
+  "invoice": { "id": "…", "status": "DRAFT", "number": null,
+               "customerNameSnapshot": "Muebles Sol", "taxMode": "EXCLUDED",
+               "subtotalCents": 700000, "itbisCents": 126000, "totalCents": 826000, "version": 1,
+               "lines": [ { "id": "…", "description": "sillas", "quantity": 2,
+                            "unitPriceCents": 150000, "discountBps": 0, "lineTotalCents": 300000, "sortOrder": 0 } /* … */ ] }
+}
+```
+Sin factura si la orden queda `NEEDS_CLARIFICATION` (con `clarificationNote` pregunta) o `BLOCKED_UNSAFE` (con advertencia `UNSAFE_INSTRUCTION_IGNORED`): respuesta `201` con `"invoice": null`. El texto aclarado se envía como **orden nueva**; el `rawText` original nunca se modifica. `422 VALIDATION_ERROR` si el texto es vacío/excesivo o un monto es irreparablemente ambiguo (ver normalizador en database-design §8; los ambiguos-pero-convencionales se parsean con advertencia `AMBIGUOUS_AMOUNT` visible en el borrador).
+
+### `GET /api/orders/:id` y `GET /api/orders?status=`
+Orden completa: `rawText`, `status`, `warnings`, `clarificationNote`, `invoiceId` si existe. 404 si no existe.
+
+### `GET /api/invoices?status=&limit=` / `GET /api/invoices/:id`
+Lista resumida (id, number, cliente snapshot, totales, status, versión) / detalle con líneas, `confirmationCode`, `lastRejectionReason`, `confirmedAt`, advertencia de posible duplicado calculada (`possibleDuplicateOf: [{id, number, confirmedAt}]`, informativa) e historial resumido de intentos. 404 si no existe.
+
+### `PATCH /api/invoices/:id` (editar borrador o corregir rechazada)
+```json
+{ "expectedVersion": 3, "customerName": "Ferretería Luna", "taxMode": "EXCLUDED",
+  "lines": [ { "id": "…(opcional)", "description": "…", "quantity": 2,
+               "unitPriceCents": 150000, "discountBps": 0, "sortOrder": 0 } ] }
+```
+- Permitido **solo** en `DRAFT` o `REJECTED`. En `CONFIRMED`/`SUBMISSION_UNCERTAIN` → 409 `NOT_EDITABLE`; en `ACCEPTED` → 409 `IMMUTABLE`.
+- **Cliente atómico:** en una tx se hace *find-or-create* por nombre normalizado y se fijan `customerId` + `customerNameSnapshot` (nombre canónico de la fila `Customer`) a la vez que líneas, totales recalculados en servidor y `version++`. Nunca snapshot de un cliente con `customerId` de otro.
+- `200` con la factura actualizada (totales del servidor, no los del cliente). `409 VERSION_CONFLICT` si `expectedVersion` no coincide. `422 VALIDATION_ERROR` (líneas vacías, cantidades ≤ 0, bps fuera de rango, totales desbordados).
+- Tras un rechazo, el `number` **no cambia**; el intento rechazado queda intacto en el historial.
+
+### `POST /api/invoices/:id/confirm`
+```json
+// Headers: Idempotency-Key: <uuid>
+// Body: { "expectedVersion": 3, "acknowledgeDuplicate": false }
+```
+`200` factura con `number` asignado (una sola vez), `status: "CONFIRMED"`, `confirmedAt`. Errores:
+- `409 POSSIBLE_DUPLICATE` con `details.candidates` si otra factura numerada con la misma firma fue confirmada en los últimos 30 días y `acknowledgeDuplicate` no es `true` — **no consume número**; reenviar con `acknowledgeDuplicate: true` confirma (queda `duplicateAcknowledged=true`). Nunca es un bloqueo definitivo.
+- `409 VERSION_CONFLICT`, `409 INVALID_STATE` (no está en `DRAFT` y la clave HTTP no es replay), `422` si el borrador está incompleto (sin líneas o total ≤ 0).
+- Replay con la misma clave HTTP y mismo `confirmationRequestHash` → `200` la misma factura; hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`.
+
+### `POST /api/invoices/:id/submit` (enviar / reintentar / recuperar)
+```json
+// Headers: Idempotency-Key: <uuid> (opcional en el contrato; el web envía uno nuevo por cada acción)
+// Body: { "expectedVersion": 4 }   // opcional; si viene y no coincide -> 409
+```
+Comportamiento según estado (concurrencia serializada por la fila de factura, con re-verificación de `clientRequestKey` dentro de la tx bloqueada; intento `PENDING` persistido **antes** de llamar al simulador, cuya ejecución se serializa además por clave externa — database-design §6.3. Precedencia: 1) replay por `clientRequestKey` existente en esta factura; 2) guardas de estado/concurrencia; 3) procesamiento):
+
+| Estado de la factura | Qué hace |
+|---|---|
+| `DRAFT` | 409 `NOT_CONFIRMED` (confirmar primero). |
+| `CONFIRMED` | Crea operación nueva (`ext_<nº>_op<n+1>`) + intento 1 `PENDING`; llama al simulador; cierra con el veredicto. |
+| `SUBMISSION_UNCERTAIN` | **Reintento/recuperación de la operación no resuelta, con la misma clave externa y el mismo payload** (§6.2 de database-design): reconcilia por consulta si el ledger ya tiene resultado (sin reenviar) o reenvía con la misma clave si el simulador nunca la procesó; si el estado es indeterminado, no crea nada y devuelve 409 `STATE_UNCERTAIN` con la factura congelada. |
+| `REJECTED` | Exige corrección previa: si el `payloadHash` actual == el de la operación rechazada → 409 `NO_CORRECTION_MADE`. Si cambió → operación **nueva** (clave nueva), intento 1 de esa operación. |
+| `ACCEPTED` | Sin envíos nuevos: replay con la misma clave HTTP devuelve el intento aceptado (200); clave distinta → 409 `ALREADY_ACCEPTED` (incluye `confirmationCode` vigente). |
+| (cualquiera) con `PENDING` fresco | 409 `SUBMISSION_IN_PROGRESS`. Con `PENDING` viejo → ruta de recuperación anterior. |
+
+`201` primera creación del intento / `200` replay HTTP:
+```json
+{ "attempt": { "id": "…", "externalIdempotencyKey": "ext_0003_op1", "attemptNumber": 2,
+               "status": "ACCEPTED", "confirmationCode": "SIM-0003-op1",
+               "rejectionReason": null, "responseDetail": "Replay del registro del simulador (ya procesada)",
+               "replayedByExternalService": true, "sentAt": "…", "respondedAt": "…" },
+  "invoiceStatus": "ACCEPTED" }
+```
+Los resultados `REJECTED`/`NO_RESPONSE` también responden `201` con su `attempt.status` y `rejectionReason`/`responseDetail` (son resultados de negocio, informados al usuario, no errores HTTP). El `payloadHash` de un reintento debe igualar el de su operación; si no → 409 `EXTERNAL_KEY_PAYLOAD_CONFLICT` sin llamar al simulador.
+
+### `GET /api/invoices/:id/submissions`
+Historial completo ordenado por `sentAt`: cada intento con `id`, `externalIdempotencyKey`, `attemptNumber`, `status`, `payloadHash`, códigos/motivos, `sentAt/respondedAt`. Intentos de una misma operación comparten clave externa; una corrección post-rechazo muestra clave nueva.
+
+## Catálogo de códigos de error
+
+| Código | HTTP | Significado |
 |---|---|---|
-| POST | `/api/orders` | Recibir un pedido en lenguaje natural y validarlo. |
-| POST | `/api/orders/interpret` | Interpretar el pedido (parser de IA simulado) y devolver un borrador o pedir aclaración. |
-| PATCH | `/api/invoices/:id` | Corregir un borrador (cliente, líneas, cantidades, precios). |
-| POST | `/api/invoices/:id/confirm` | Confirmar: calcular ITBIS, asignar número consecutivo y persistir. |
-| POST | `/api/invoices/:id/submit` | Enviar al servicio externo simulado (aceptada / rechazada / sin respuesta) con reintento idempotente. |
-| GET | `/api/invoices` | Listar facturas guardadas. |
-
-## Convenciones previstas
-
-- Validación de entrada con Zod (esquemas compartidos en `packages/shared` cuando corresponda).
-- Cálculos monetarios y de ITBIS en el backend, nunca solo en el frontend.
-- Errores del servicio externo simulado devuelven el motivo y permiten corregir/reintentar sin duplicar la factura.
-- Sin claves ni datos reales en código ni en repositorio.
+| `VALIDATION_ERROR` | 422 | Payload inválido (Zod), montos irreparables o desbordados. |
+| `NOT_FOUND` | 404 | Orden/factura inexistente. |
+| `VERSION_CONFLICT` | 409 | `expectedVersion` vencida (alguien más modificó). |
+| `INVALID_STATE` | 409 | La acción no aplica al estado actual (p. ej. reconfirmar). |
+| `NOT_EDITABLE` | 409 | PATCH sobre factura `CONFIRMED`/`SUBMISSION_UNCERTAIN`. |
+| `IMMUTABLE` | 409 | PATCH sobre factura `ACCEPTED`. |
+| `POSSIBLE_DUPLICATE` | 409 | Advertencia de duplicado (firma igual ≤30 días) sin reconocimiento; no bloquea si se reconoce. |
+| `IDEMPOTENCY_KEY_REUSED` | 409 | Misma clave HTTP con payload distinto. |
+| `NOT_CONFIRMED` | 409 | Submit sobre borrador sin número. |
+| `SUBMISSION_IN_PROGRESS` | 409 | Ya hay un intento `PENDING` fresco para esta factura. |
+| `ALREADY_ACCEPTED` | 409 | Submit nuevo sobre factura aceptada (detalles incluyen `confirmationCode`). |
+| `NO_CORRECTION_MADE` | 409 | Resubmit tras rechazo sin cambios en el payload. |
+| `EXTERNAL_KEY_PAYLOAD_CONFLICT` | 409 | La clave externa ya se usó con otro contenido. |
+| `STATE_UNCERTAIN` | 409 | Recuperación indeterminada: factura congelada, reintentar conciliación después. |

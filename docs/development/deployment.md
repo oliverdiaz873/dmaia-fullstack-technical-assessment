@@ -1,6 +1,7 @@
-# Estrategia de publicación y despliegue
+# Publicación en GitHub y estrategia de despliegue
 
-> **Estado: Etapa 1 — nada está publicado todavía.** Este documento recoge el plan; el destino concreto se decidirá en la etapa de entrega.
+> **Estado: preparación local lista; el repositorio remoto AÚN NO existe y no se ha hecho push.**
+> Esta etapa deja el historial limpio (sin documentos originales ni datos sensibles, autoría con email *noreply*), el CI configurado y el flujo de ramas/PR definidos. La creación del repo público, el primer push y la protección de `main` quedan pendientes de autorización expresa.
 
 ## Requisitos de la entrega (según el enunciado)
 
@@ -9,22 +10,68 @@
 - README con los pasos para ejecutarla y las instrucciones principales dadas a la IA.
 - Video en YouTube «No listado» (5–8 minutos) y envío del Excel del set de pruebas completado.
 
-## Restricciones actuales
+## Decisiones para la publicación
 
-- No crear el repositorio remoto ni publicar nada en esta etapa.
-- No commitear `.env` ni secretos: solo `.env.example` con valores de ejemplo.
-- La base de datos de destino debe ser PostgreSQL (sin SQLite y sin Docker como requisito).
+- **Repositorio público** (cuando se autorice): `dmaia-fullstack-technical-assessment`.
+- **Documentos originales excluidos del historial público:** el PDF y el Excel de la prueba se conservan solo en local (ignorados vía `.gitignore`) y se retiraron del historial reescribiéndolo antes del primer push. El Excel *completado* de entrega se envía por correo, no por el repo.
+- **Autoría:** commits con el email *noreply* de la cuenta de GitHub (`<id>+<usuario>@users.noreply.github.com`), configurado a nivel local del repo. El commit inicial fue reescrito con esa autoría conservando mensaje, fecha y contenido restante.
+- **Sin secretos:** nunca `.env` (ignorado); solo `.env.example` con valores ficticios. En CI no se usan secrets: la PostgreSQL de pruebas es efímera.
 
-## Plan previsto (pendiente de decisión)
+## Flujo de trabajo con ramas y Pull Requests
 
-1. **Frontend (`apps/web`)**: sitio estático (`npm run build:web` genera `dist/`), publicable en cualquier hosting estático gratuito.
-2. **Backend (`apps/api`)**: proceso Node (`npm run build:api` + `npm run start`), con `PORT` y `DATABASE_URL` por variables de entorno.
-3. **Base de datos**: PostgreSQL gestionado gratuito compatible con Prisma; `DATABASE_URL` solo en el entorno de despliegue.
-4. **Variables de entorno**: las mismas de `.env.example` (raíz y `apps/api/.env.example`), nunca en el código.
-5. **Monorepo**: como son dos aplicaciones independientes, cada despliegue se configura con su propio directorio raíz/comando dentro del mismo repositorio.
+1. Rama de trabajo desde `main`: `feature/<etapa>-<slug>` (también `fix/…`, `chore/…`).
+2. Commits pequeños en la rama; push de la rama (nunca directo a `main`).
+3. Pull Request hacia `main` con descripción de cambios, alcance y verificación realizada.
+4. CI en verde obligatorio; revisión del diff antes de fusionar.
+5. *Squash merge* y borrado de la rama de trabajo al fusionar.
+6. Protección de `main` (Ruleset al crear el repo): PR obligatorio, checks obligatorios, rama actualizada, sin force-push ni borrado.
 
-## Verificaciones antes de publicar (etapa de entrega)
+## GitHub Actions (`.github/workflows/ci.yml`)
 
-- `npm run build`, `npm run typecheck`, `npm run lint`, `npm run test` y `npm run test:e2e` en verde.
-- `git status` limpio y sin archivos sensibles (`.env`, `node_modules/`, `dist/`, `.cache/` ignorados).
-- Documento original del set de pruebas devuelto con solo las celdas amarillas completadas.
+Disparado en cada push y PR contra `main` (Node 24, caché npm, concurrencia con cancelación):
+
+| Job | Pasos |
+|---|---|
+| `verify` | `npm ci` → Prisma generate/validate → typecheck → lint → format check → build → `test:unit` |
+| `integration` | Servicio PostgreSQL temporal (`postgres:17-alpine`, credenciales efímeras del workflow, healthcheck `pg_isready`) → `prisma migrate deploy` → `prisma db seed` → `test:integration` (persistencia) |
+
+Notas: en CI se usa `prisma migrate deploy` (aplica migraciones versionadas, no `migrate dev` interactivo). La migración inicial existe como archivo en `apps/api/prisma/migrations/` (generada offline); aún **no se ha aplicado** en ninguna PostgreSQL local, solo se aplicará en la BD efímera de CI y, cuando haya credenciales locales válidas, en el desarrollo local.
+
+## Despliegue de la aplicación (pendiente de decisión)
+
+- Frontend (`apps/web`): sitio estático (`npm run build:web`), publicable en cualquier hosting gratuito.
+- Backend (`apps/api`): proceso Node (`npm run build:api` + `npm run start`) con `PORT` y `DATABASE_URL` por variables de entorno de la plataforma.
+- Base de datos PostgreSQL gestionada (gratuita) compatible con Prisma; `DATABASE_URL` solo en el entorno, nunca en el repo.
+- El destino concreto se decidirá en la etapa de entrega, junto con el video y el envío del Excel.
+
+## Comandos pendientes (NO ejecutados todavía)
+
+```powershell
+# 1. Crear el repositorio público y empujar main (solo con autorización)
+gh repo create dmaia-fullstack-technical-assessment --public `
+  --description "Prueba técnica DMAIA AI Solutions — facturación asistida por IA" `
+  --source=. --remote=origin --push
+
+# 2. Rama de trabajo con los cambios de las Etapas 2–3 + esta preparación
+git switch -c feature/etapa-2-3-diseno-y-persistencia
+git add .github docs apps/api/prisma apps/api/src/persistence.test.ts apps/api/package.json package.json .gitignore README.md
+git commit -m "feat: diseño definitivo, persistencia y CI"
+git push -u origin feature/etapa-2-3-diseno-y-persistencia
+
+# 3. Pull Request y fusión (tras CI en verde)
+gh pr create --base main --title "Etapas 2–3: diseño, persistencia y CI" --body "..."
+gh pr merge --squash --delete-branch
+
+# 4. Proteger main (Ruleset vía UI/API): PR obligatorio + checks obligatorios + sin force-push
+```
+
+## Checklist antes del primer push
+
+- [x] Historial sin documentos originales ni datos sensibles (verificado).
+- [x] Autoría *noreply* en el commit inicial y en la config local.
+- [x] `.env` y artefactos (`node_modules`, `dist`, `.cache`) ignorados.
+- [x] CI definido (`verify` + `integration`) y validado localmente en lo posible.
+- [ ] Crear el repo remoto y pushear `main`.
+- [ ] Aplicar la migración en una PostgreSQL local real (requiere `DATABASE_URL` válida) y correr `test:integration` en local.
+- [ ] Activar la protección de `main`.
+- [ ] Despliegue gratuito + video + envío del Excel (etapa de entrega).
