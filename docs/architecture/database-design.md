@@ -1,7 +1,7 @@
 # Diseño de base de datos (PostgreSQL + Prisma) — Etapa 2.1
 
-> **Estado: DISEÑO DEFINITIVO (Etapa 2.1) — PROPUESTA TODAVÍA NO IMPLEMENTADA.**
-> El `schema.prisma` **en este documento** es una propuesta: el archivo real del proyecto sigue sin modelos (Etapa 1), no se han creado migraciones ni conexión alguna. Este diseño reemplaza el informe de análisis de la Etapa 2 e incorpora las decisiones aprobadas y los refinamientos de idempotencia externa, recuperación de `PENDING`, consistencia de cliente, numeración y normalizador monetario.
+> **Estado: DISEÑO DEFINITIVO (Etapa 2.1) — IMPLEMENTADO en la Etapa 3.**
+> El esquema de §10 ya es el real en `apps/api/prisma/schema.prisma` (7 modelos) y existe la migración inicial `20261231150747_init` con las restricciones CHECK, generada offline y **aplicada solo en la PostgreSQL efímera de CI**; en local sigue pendiente de aplicar por falta de credenciales en el entorno. Este diseño reemplaza el informe de análisis de la Etapa 2 e incorpora las decisiones aprobadas y los refinamientos de idempotencia externa, recuperación de `PENDING`, consistencia de cliente, numeración y normalizador monetario.
 
 ## 1. Diagrama de entidades y relaciones (definitivo)
 
@@ -187,7 +187,7 @@ Principios: *Read Committed* basta con bloqueos de fila + updates condicionales 
 
 El simulador es determinista y transparente (sin fingir DGII): acepta por defecto con código `SIM-<nº>-op<n>`; reglas de escenario por **contenido** del payload (primera operación de «Colmado Brisa» pierde la respuesta tras procesar; descripción de servicio genérica en «Taller Mota» → rechazo; descripción detallada tras corregir → acepta en operación nueva).
 
-## 10. Propuesta definitiva de `schema.prisma` (⚠️ propuesta — NO implementada, NO guardada en el proyecto)
+## 10. Esquema definitivo de `schema.prisma` (implementado en la Etapa 3)
 
 ```prisma
 generator client {
@@ -358,7 +358,7 @@ model InvoiceCounter {
 }
 ```
 
-> **Validación de sintaxis (Etapa 2.2):** este esquema se validó ejecutando `prisma validate` con el **CLI instalado del proyecto (Prisma 6.19.3)** sobre una copia temporal de esta propuesta, con una `DATABASE_URL` dummy solo para la validación (sin conexión, sin `generate`, sin tocar el `schema.prisma` real). Resultado: **válido**, tras corregir el formato inicial (cada valor de `enum` y asignación de `generator` en su propia línea; los bloques en una sola línea no son sintaxis Prisma válida).
+> **Validación de sintaxis (Etapa 2.2):** este esquema se validó ejecutando `prisma validate` con el **CLI instalado del proyecto (Prisma 6.19.3)** sobre una copia temporal de esta propuesta, con una `DATABASE_URL` dummy solo para la validación (sin conexión, sin `generate`, sin tocar el `schema.prisma` real). Resultado: **válido**, tras corregir el formato inicial (cada valor de `enum` y asignación de `generator` en su propia línea; los bloques en una sola línea no son sintaxis Prisma válida). Desde la Etapa 3, este mismo esquema es el archivo real `apps/api/prisma/schema.prisma` del proyecto.
 
 Notas de migración: sembrar `InvoiceCounter(1,1)` vía `prisma/seed.ts` (no en el SQL); las restricciones CHECK de §2/§3 ya están incorporadas como `ALTER TABLE … ADD CONSTRAINT … CHECK` al final de `20261231150747_init/migration.sql` (Etapa 3.1), porque **Prisma 6.19.3 no soporta CHECK nativos** (verificado empíricamente: `@@check` es rechazado por el validador y el preview `databaseConstraints` no está entre los conocidos de esa versión). Advertencia de deriva: al no estar en el modelo, un futuro `prisma migrate dev` podría proponer eliminarlas como *drift*; hay que revisar cualquier migración generada antes de aplicarla y conservar los CHECK. El ledger del simulador vive en la misma BD por simplicidad de demo, pero es escribible solo por el módulo simulador.
 
