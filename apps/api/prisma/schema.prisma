@@ -1,0 +1,16 @@
+// Esquema inicial de Prisma — Etapa 1 (solo configuración).
+//
+// Generador y fuente de datos PostgreSQL configurados.
+// TODAVÍA SIN MODELOS: el diseño de la base de datos (entidades, relaciones
+// y restricciones) se aprobará en la siguiente etapa; ver
+// docs/architecture/database-design.md (propuesta pendiente).
+// No se han ejecutado migraciones ni hay conexión verificada a una BD real.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}

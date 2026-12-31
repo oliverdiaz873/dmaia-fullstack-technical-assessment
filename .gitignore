@@ -1,0 +1,23 @@
+# Dependencias y artefactos de compilación
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# Variables de entorno (nunca commitear secretos)
+.env
+.env.*
+!.env.example
+
+# Pruebas y cobertura
+coverage/
+test-results/
+playwright-report/
+.cache/
+
+# Logs y sistema
+*.log
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
