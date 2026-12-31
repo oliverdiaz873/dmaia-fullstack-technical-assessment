@@ -26,8 +26,7 @@ ordersRouter.post("/", async (req, res) => {
   });
   res.status(result.replayed ? 200 : 201).json({
     order: serializeOrderSummary(result.order),
-    invoice:
-      result.invoice === null ? null : serializeInvoiceDetail(result.invoice),
+    invoice: result.invoice === null ? null : serializeInvoiceDetail(result.invoice),
   });
 });
 

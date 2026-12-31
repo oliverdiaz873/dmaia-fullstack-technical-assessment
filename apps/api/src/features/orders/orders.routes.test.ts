@@ -161,9 +161,11 @@ describe("B6.2: POST /api/v1/orders", () => {
   });
 
   it("needs_clarification → 201 con invoice null y clarificationNote", async () => {
-    const res = await request(app).post("/api/v1/orders").send({
-      rawText: `klk, mándale la factura por lo de siempre ${uniqueSuffix()}`,
-    });
+    const res = await request(app)
+      .post("/api/v1/orders")
+      .send({
+        rawText: `klk, mándale la factura por lo de siempre ${uniqueSuffix()}`,
+      });
 
     expect(res.status).toBe(201);
     expect(res.body.order.status).toBe("NEEDS_CLARIFICATION");
