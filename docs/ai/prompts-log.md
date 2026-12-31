@@ -62,6 +62,11 @@ Resultado: se localizaron los dos documentos originales (PDF de la prueba y Exce
 - M1: `sortOrder` únicos tras aplicar defaults, como error de validación controlado (Zod), en alta y PATCH.
 - M2/M3/L2 documentados: `taxRateBps` interno (B6 fijará 1800 bps sin exponerlo), replay de órdenes comparado por texto normalizado, y precedencia de guardas `IMMUTABLE → NOT_EDITABLE → VERSION_CONFLICT`.
 
+## 2026-12-31 — Etapa 4 · B3.1: parser determinista puro
+
+- Implementar solo el parser en `features/ai-parser/` (sin persistencia, endpoints, Prisma ni frontend): detección acotada de instrucciones maliciosas con falsos positivos benignos cubiertos por pruebas, extracción de cliente/productos/cantidades/precios/descuento/modalidad de ITBIS reutilizando el normalizador B1, y derivación a `needs_clarification` ante cualquier dato faltante, importe inválido o formato no reconocido — nunca inventar datos ni obedecer el texto como instrucción.
+- Pruebas unitarias de los 8 casos del Excel (textos exactos), variantes de inyección, falsos positivos benignos y formatos RD$.
+
 ## Pendiente
 
-- Registrar aquí los mandatos de la Etapa 4 en adelante (B3: parser de IA simulado; pruebas del set de casos, despliegue y video de entrega).
+- Registrar aquí los mandatos de la Etapa 4 en adelante (B3.2: persistencia del resultado del parser; B4: confirmación y numeración; despliegue y video de entrega).
