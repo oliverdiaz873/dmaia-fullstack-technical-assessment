@@ -98,6 +98,10 @@ function mirrorDataForAttempt(
   }
 }
 
+/** Detalle registrado cuando el contenido de la factura diverge de lo enviado. */
+const DIVERGED_RESPONSE_DETAIL =
+  "Contenido divergente: la factura cambió durante el envío; requiere revisión manual.";
+
 /** Resultado actual tras una carrera perdida: relee intento y factura. */
 async function rereadResult(attemptId: string): Promise<SubmitInvoiceResult> {
   const attempt = await prisma.externalAttempt.findUniqueOrThrow({ where: { id: attemptId } });
@@ -121,18 +125,28 @@ async function closeSubmission(
       : null;
   const owner = await prisma.externalAttempt.findUniqueOrThrow({
     where: { id: attemptId },
-    select: { invoiceId: true },
+    select: { invoiceId: true, payloadHash: true },
   });
   try {
     await prisma.$transaction(async (tx) => {
       await lockInvoiceRow(owner.invoiceId, tx);
+      // Defensa en profundidad: el contenido actual de la factura debe ser
+      // idéntico al que se envió. PATCH y submit están serializados por el
+      // lock de fila, pero un escritor que lo burle jamás debe producir un
+      // ACCEPTED/REJECTED sobre contenido diferente: el intento conserva su
+      // veredicto real de transporte y la factura queda congelada.
+      const current = await findInvoiceByIdWithRelations(owner.invoiceId, tx);
+      if (current === null) {
+        throw new InvoiceNotFoundError();
+      }
+      const diverged = computeSubmissionPayloadHash(current) !== owner.payloadHash;
       const closed = await closeAttempt(
         attemptId,
         attemptStatus,
         {
           confirmationCode: sim.confirmationCode,
           rejectionReason: sim.rejectionReason,
-          responseDetail,
+          responseDetail: diverged ? DIVERGED_RESPONSE_DETAIL : responseDetail,
           responsePayload: { outcome: sim.outcome, replayedBySimulator: sim.replayedBySimulator },
         },
         tx,
@@ -142,7 +156,7 @@ async function closeSubmission(
       }
       await updateInvoiceSubmissionMirrors(
         owner.invoiceId,
-        mirrorDataForAttempt(attemptStatus, sim),
+        diverged ? { status: "SUBMISSION_UNCERTAIN" } : mirrorDataForAttempt(attemptStatus, sim),
         tx,
       );
     });
@@ -397,13 +411,22 @@ async function recoverPendingSubmission(
   try {
     await prisma.$transaction(async (tx) => {
       await lockInvoiceRow(pending.invoiceId, tx);
+      // Misma defensa que en closeSubmission: el outcome del ledger solo
+      // puede espejarse si el contenido actual sigue siendo el enviado.
+      const current = await findInvoiceByIdWithRelations(pending.invoiceId, tx);
+      if (current === null) {
+        throw new InvoiceNotFoundError();
+      }
+      const diverged = computeSubmissionPayloadHash(current) !== pending.payloadHash;
       const closed = await closeAttempt(
         pending.id,
         ledger.outcome,
         {
           confirmationCode: ledger.confirmationCode,
           rejectionReason: ledger.rejectionReason,
-          responseDetail: "Reconciliado por consulta (sin reenvío)",
+          responseDetail: diverged
+            ? DIVERGED_RESPONSE_DETAIL
+            : "Reconciliado por consulta (sin reenvío)",
           responsePayload: { reconciled: true },
         },
         tx,
@@ -413,10 +436,12 @@ async function recoverPendingSubmission(
       }
       await updateInvoiceSubmissionMirrors(
         pending.invoiceId,
-        mirrorDataForAttempt(ledger.outcome, {
-          confirmationCode: ledger.confirmationCode,
-          rejectionReason: ledger.rejectionReason,
-        }),
+        diverged
+          ? { status: "SUBMISSION_UNCERTAIN" }
+          : mirrorDataForAttempt(ledger.outcome, {
+              confirmationCode: ledger.confirmationCode,
+              rejectionReason: ledger.rejectionReason,
+            }),
         tx,
       );
     });

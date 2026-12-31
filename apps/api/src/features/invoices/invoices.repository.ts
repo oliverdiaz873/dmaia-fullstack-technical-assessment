@@ -236,6 +236,18 @@ export async function lockInvoiceRow(id: string, db: DbClient): Promise<void> {
   }
 }
 
+/** ¿Existe algún intento `PENDING` para la factura? (guarda de PATCH durante envíos.) */
+export async function hasPendingAttempt(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<boolean> {
+  const pending = await db.externalAttempt.findFirst({
+    where: { invoiceId, status: "PENDING" },
+    select: { id: true },
+  });
+  return pending !== null;
+}
+
 /** Intento creado por una clave HTTP concreta (alcance por factura). */
 export async function findAttemptByClientRequestKey(
   invoiceId: string,
