@@ -68,6 +68,7 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 - `409 POSSIBLE_DUPLICATE` con `details.candidates` si otra factura numerada con la misma firma fue confirmada en los últimos 30 días y `acknowledgeDuplicate` no es `true` — **no consume número**; reenviar con `acknowledgeDuplicate: true` confirma (queda `duplicateAcknowledged=true`). Nunca es un bloqueo definitivo.
 - `409 VERSION_CONFLICT`, `409 INVALID_STATE` (no está en `DRAFT` y la clave HTTP no es replay), `422` si el borrador está incompleto (sin líneas o total ≤ 0).
 - Replay con la misma clave HTTP y mismo `confirmationRequestHash` → `200` la misma factura; hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`.
+- Nota (B4): tras un `REJECTED` corregido con PATCH, la `signatureHash` cambia y el `confirmationRequestHash` almacenado conserva la del contenido original → un replay de la clave de confirmación devuelve `IDEMPOTENCY_KEY_REUSED` (la factura ya no es re-confirmable; semántica aprobada, no un bug).
 
 ### `POST /api/invoices/:id/submit` (enviar / reintentar / recuperar)
 ```json

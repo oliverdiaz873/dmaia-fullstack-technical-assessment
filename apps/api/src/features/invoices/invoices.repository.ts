@@ -1,7 +1,7 @@
 import { Prisma, type TaxMode } from "@prisma/client";
 
 import { prisma, type DbClient } from "../../lib/prisma.js";
-import type { DuplicateCandidate } from "../errors.js";
+import { InvoiceCounterNotInitializedError, type DuplicateCandidate } from "../errors.js";
 
 export const invoiceInclude = {
   customer: true,
@@ -123,7 +123,7 @@ export async function incrementInvoiceCounter(db: DbClient): Promise<number> {
     return counter.nextNumber - 1;
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new Error("InvoiceCounter no inicializado: falta la fila id=1 (seed de la Etapa 3).");
+      throw new InvoiceCounterNotInitializedError();
     }
     throw error;
   }

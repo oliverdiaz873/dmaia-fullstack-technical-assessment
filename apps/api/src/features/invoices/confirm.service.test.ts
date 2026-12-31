@@ -464,3 +464,144 @@ describe("B4: signatureHash en PATCH de factura numerada", () => {
     expect(patched.signatureHash).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+describe("B4 · correcciones: ventana de duplicados, firma tras corrección y contador", () => {
+  async function makeContentDraft(
+    customerName: string,
+    lines: {
+      description: string;
+      quantity: number;
+      unitPriceCents: number;
+      discountBps?: number;
+    }[],
+  ) {
+    const result = await createDraft({
+      rawText: `B4 fix ${uniqueSuffix()}`,
+      idempotencyKey: `k-${randomUUID()}`,
+      customerName,
+      taxMode: "EXCLUDED",
+      lines,
+    });
+    invoiceIds.push(result.invoice.id);
+    orderIds.push(result.invoice.order.id);
+    const normalized = result.invoice.customer?.normalizedName;
+    if (normalized !== undefined && !customerNormalizedNames.includes(normalized)) {
+      customerNormalizedNames.push(normalized);
+    }
+    return result.invoice;
+  }
+
+  it("ventana de 30 días: una firma confirmada hace más de 30 días NO es candidata", async () => {
+    const customer = `Cliente Win ${uniqueSuffix()}`;
+    const lines = [{ description: "ítem ventana", quantity: 1, unitPriceCents: 100000 }];
+    const old = await makeContentDraft(customer, lines);
+    await confirmInvoice(old.id, { expectedVersion: old.version });
+    // Envejecer la confirmación fuera de la ventana (sin tocar la firma).
+    await prisma.invoice.update({
+      where: { id: old.id },
+      data: { confirmedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000) },
+    });
+
+    const recent = await makeContentDraft(customer, lines);
+    const result = await confirmInvoice(recent.id, { expectedVersion: recent.version });
+    expect(result.invoice.status).toBe("CONFIRMED");
+    expect(result.invoice.duplicateAcknowledged).toBe(false);
+  });
+
+  it("la firma recalculada de un REJECTED corregido SÍ participa en la detección de duplicados", async () => {
+    const customer = `Cliente Corr ${uniqueSuffix()}`;
+    const contentX = [{ description: "servicio detallado", quantity: 1, unitPriceCents: 80000 }];
+    const contentY = [{ description: "borrador original", quantity: 2, unitPriceCents: 50000 }];
+
+    // A: se confirma con contenido Y, se simula rechazo y se corrige a X.
+    const a = await makeContentDraft(customer, contentY);
+    const confirmedA = await confirmInvoice(a.id, { expectedVersion: a.version });
+    await prisma.invoice.update({
+      where: { id: a.id },
+      data: { status: "REJECTED", lastRejectionReason: "prueba" },
+    });
+    // C: ya confirmada con el contenido X ANTES de corregir A (si A ya
+    // tuviera la firma de X, la confirmación de C sería POSSIBLE_DUPLICATE).
+    const c = await makeContentDraft(customer, contentX);
+    await confirmInvoice(c.id, { expectedVersion: c.version });
+
+    // Ahora A se corrige a X: su firma recalculada coincide con la de C.
+    await patchInvoice(a.id, {
+      expectedVersion: confirmedA.invoice.version,
+      lines: contentX,
+    });
+
+    // B: nuevo borrador con el mismo contenido X → ambas (A corregida y C) candidatas.
+    const b = await makeContentDraft(customer, contentX);
+    const error = await expectDomainError(confirmInvoice(b.id, { expectedVersion: b.version }));
+    expect(error.code).toBe("POSSIBLE_DUPLICATE");
+    const details = (error as unknown as PossibleDuplicateError).details as {
+      candidates: { id: string }[];
+    };
+    expect(details.candidates.map((cnd) => cnd.id)).toEqual(expect.arrayContaining([a.id, c.id]));
+  });
+
+  it("misma clave de confirmación en facturas DISTINTAS concurrentes: una confirma, la otra IDEMPOTENCY_KEY_REUSED", async () => {
+    const a = await makeContentDraft(`Cliente CK1 ${uniqueSuffix()}`, [
+      { description: "ítem a", quantity: 1, unitPriceCents: 60000 },
+    ]);
+    const b = await makeContentDraft(`Cliente CK2 ${uniqueSuffix()}`, [
+      { description: "ítem b", quantity: 1, unitPriceCents: 70000 },
+    ]);
+    const key = `conf-${randomUUID()}`;
+    const before = await nextNumber();
+
+    const settled = await Promise.allSettled([
+      confirmInvoice(a.id, { expectedVersion: a.version, idempotencyKey: key }),
+      confirmInvoice(b.id, { expectedVersion: b.version, idempotencyKey: key }),
+    ]);
+
+    const fulfilled = settled.filter((s) => s.status === "fulfilled");
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(
+      (fulfilled[0] as PromiseFulfilledResult<{ invoice: { status: string } }>).value.invoice
+        .status,
+    ).toBe("CONFIRMED");
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: "IDEMPOTENCY_KEY_REUSED",
+    });
+    expect(await nextNumber()).toBe(before + 1);
+  });
+
+  it("acknowledgeDuplicate sin candidatos reales: confirma y marca duplicateAcknowledged", async () => {
+    const invoice = await makeContentDraft(`Cliente Ack ${uniqueSuffix()}`, [
+      { description: "ítem único", quantity: 1, unitPriceCents: 45000 },
+    ]);
+    const result = await confirmInvoice(invoice.id, {
+      expectedVersion: invoice.version,
+      acknowledgeDuplicate: true,
+    });
+    expect(result.invoice.status).toBe("CONFIRMED");
+    expect(result.invoice.duplicateAcknowledged).toBe(true);
+  });
+
+  it("INTERNAL_ERROR tipado si falta la fila InvoiceCounter id=1 (y el contador se restaura)", async () => {
+    const invoice = await makeContentDraft(`Cliente Cnt ${uniqueSuffix()}`, [
+      { description: "ítem contador", quantity: 1, unitPriceCents: 30000 },
+    ]);
+    const counter = await prisma.invoiceCounter.findUniqueOrThrow({ where: { id: 1 } });
+    await prisma.invoiceCounter.delete({ where: { id: 1 } });
+    try {
+      const error = await expectDomainError(
+        confirmInvoice(invoice.id, { expectedVersion: invoice.version }),
+      );
+      expect(error.code).toBe("INTERNAL_ERROR");
+      const after = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
+      expect(after.status).toBe("DRAFT");
+      expect(after.number).toBeNull();
+    } finally {
+      await prisma.invoiceCounter.upsert({
+        where: { id: 1 },
+        create: { id: 1, nextNumber: counter.nextNumber },
+        update: { nextNumber: counter.nextNumber },
+      });
+    }
+  });
+});

@@ -92,3 +92,17 @@ export class PossibleDuplicateError extends DomainError {
     );
   }
 }
+
+/**
+ * La fila única `InvoiceCounter id=1` no existe (seed de la Etapa 3 no
+ * aplicado). Es un error de configuración del servidor, no del cliente:
+ * se mapea a 500 en la capa HTTP (B6).
+ */
+export class InvoiceCounterNotInitializedError extends DomainError {
+  constructor() {
+    super(
+      "INTERNAL_ERROR",
+      "Contador de facturas no inicializado: falta la fila InvoiceCounter id=1 (seed).",
+    );
+  }
+}
