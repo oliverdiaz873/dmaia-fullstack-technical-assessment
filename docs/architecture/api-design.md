@@ -1,6 +1,6 @@
 # Diseño de la API — Etapa 2.1 (definitivo)
 
-> **Estado: contratos definitivos de diseño. Implementado hasta B6.1: `GET /api/health` y la fundación HTTP (`/api/v1`, middleware de errores, validación de `Idempotency-Key`, schemas estrictos, DTOs y helpers de lectura). Los endpoints de negocio listados abajo se implementan en B6.2–B6.4.** Diseño de datos asociado: [database-design.md](database-design.md).
+> **Estado: contratos definitivos de diseño. Implementado: `GET /api/health`, la fundación HTTP (B6.1) y los endpoints de pedidos y facturas de B6.2/B6.3 (`POST/GET /api/v1/orders*`, `GET /api/v1/invoices*`, `GET …/submissions`, `PATCH /api/v1/invoices/:id`). Pendientes de B6.4: `POST …/confirm` y `POST …/submit`.** Diseño de datos asociado: [database-design.md](database-design.md).
 
 ## Convenciones
 
@@ -21,15 +21,15 @@
 
 | Operación | Header `Idempotency-Key` | Clave **externa** (interna al envío) | Replay misma solicitud HTTP |
 |---|---|---|---|
-| `POST /api/orders` | **Opcional** en el contrato (el cliente web siempre la envía) → `Order.idempotencyKey`, único **global** para este endpoint | — | Devuelve la misma orden (200). Misma clave + `rawText` distinto (`textHash` ≠) → 409 `IDEMPOTENCY_KEY_REUSED`. Sin clave: no hay deduplicación HTTP (cada llamada crea una orden). |
-| `POST /api/invoices/:id/confirm` | Sí → `confirmationIdempotencyKey` + `confirmationRequestHash` | — | Devuelve la factura ya confirmada, sin nuevo número. Misma clave + hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`. |
-| `POST /api/invoices/:id/submit` | **Opcional** en el contrato (el cliente web siempre envía una nueva por acción) → `ExternalAttempt.clientRequestKey`, único **por factura** | Generada por el servidor (`ext_<nº>_op<n>`): **estable en reintentos** de la misma operación; nueva tras corrección | Devuelve el intento existente (200, con precedencia sobre las guardas de estado). Misma clave en esta factura + distinto payload → 409. Un reintento *deliberado* usa clave HTTP nueva pero la **misma clave externa**. Sin clave HTTP: cada llamada es independiente y protege solo la clave externa. |
+| `POST /api/v1/orders` | **Opcional** en el contrato (el cliente web siempre la envía) → `Order.idempotencyKey`, único **global** para este endpoint | — | Devuelve la misma orden (200). Misma clave + `rawText` distinto (`textHash` ≠) → 409 `IDEMPOTENCY_KEY_REUSED`. Sin clave: no hay deduplicación HTTP (cada llamada crea una orden). |
+| `POST /api/v1/invoices/:id/confirm` | Sí → `confirmationIdempotencyKey` + `confirmationRequestHash` | — | Devuelve la factura ya confirmada, sin nuevo número. Misma clave + hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`. |
+| `POST /api/v1/invoices/:id/submit` | **Opcional** en el contrato (el cliente web siempre envía una nueva por acción) → `ExternalAttempt.clientRequestKey`, único **por factura** | Generada por el servidor (`ext_<nº>_op<n>`): **estable en reintentos** de la misma operación; nueva tras corrección | Devuelve el intento existente (200, con precedencia sobre las guardas de estado). Misma clave en esta factura + distinto payload → 409. Un reintento *deliberado* usa clave HTTP nueva pero la **misma clave externa**. Sin clave HTTP: cada llamada es independiente y protege solo la clave externa. |
 
-**Obligatoriedad de las claves HTTP:** el contrato las acepta opcionales — el servidor nunca inventa la clave del cliente y, sin header, persiste `NULL` sin deduplicación HTTP (quedan las guardas de negocio). El cliente web las envía siempre (UUID nuevo por acción intencional): con header presente se validan (no vacías, máx. 128 caracteres) y se hacen cumplir en su alcance — global por endpoint en `POST /api/orders`, por factura en `submit`. Detalle y precedencia de replay en database-design §6.1 y §6.3.
+**Obligatoriedad de las claves HTTP:** el contrato las acepta opcionales — el servidor nunca inventa la clave del cliente y, sin header, persiste `NULL` sin deduplicación HTTP (quedan las guardas de negocio). El cliente web las envía siempre (UUID nuevo por acción intencional): con header presente se validan (no vacías, máx. 128 caracteres) y se hacen cumplir en su alcance — global por endpoint en `POST /api/v1/orders`, por factura en `submit`. Detalle y precedencia de replay en database-design §6.1 y §6.3.
 
 ## Endpoints
 
-### `POST /api/orders`
+### `POST /api/v1/orders`
 ```json
 // Headers: Idempotency-Key: <uuid> (opcional en el contrato; el cliente web siempre lo envía)
 // Body:
@@ -48,13 +48,19 @@
 ```
 Sin factura si la orden queda `NEEDS_CLARIFICATION` (con `clarificationNote` pregunta) o `BLOCKED_UNSAFE` (con advertencia `UNSAFE_INSTRUCTION_IGNORED`): respuesta `201` con `"invoice": null`. El texto aclarado se envía como **orden nueva**; el `rawText` original nunca se modifica. `422 VALIDATION_ERROR` si el texto es vacío/excesivo o un monto es irreparablemente ambiguo (ver normalizador en database-design §8; los ambiguos-pero-convencionales se parsean con advertencia `AMBIGUOUS_AMOUNT` visible en el borrador).
 
-### `GET /api/orders/:id` y `GET /api/orders?status=`
+**Implementado (B6.2):** el body HTTP solo admite `{rawText}` (`.strict()`); `parseSource` se fuerza a `SIMULATED` en servidor. La respuesta es `{order, invoice|null}` con `order` resumido (`id`, `status`, `warnings`, `clarificationNote`, `createdAt`) e `invoice` con líneas cuando existe (`DRAFT_CREATED`); `201` al crear, `200` en replay.
+
+### `GET /api/v1/orders/:id` y `GET /api/v1/orders?status=`
 Orden completa: `rawText`, `status`, `warnings`, `clarificationNote`, `invoiceId` si existe. 404 si no existe.
 
-### `GET /api/invoices?status=&limit=` / `GET /api/invoices/:id`
+**Implementado (B6.2):** ambas devuelven `{order, invoice|null}`; el detalle incluye `rawText` e `invoiceId` y la factura va como resumen. El listado pagina con `{items, limit, offset}` (`limit` def. 50, máx. 100) filtrable por `status` del enum `OrderStatus`, orden `createdAt` desc + `id` desc.
+
+### `GET /api/v1/invoices?status=&limit=` / `GET /api/v1/invoices/:id`
 Lista resumida (id, number, cliente snapshot, totales, status, versión) / detalle con líneas, `confirmationCode`, `lastRejectionReason`, `confirmedAt`, advertencia de posible duplicado calculada (`possibleDuplicateOf: [{id, number, confirmedAt}]`, informativa) e historial resumido de intentos. 404 si no existe.
 
-### `PATCH /api/invoices/:id` (editar borrador o corregir rechazada)
+**Implementado (B6.3):** el listado devuelve `{items, limit, offset}` con resúmenes (sin líneas ni campos internos) filtrables por `InvoiceStatus`. El detalle devuelve `{invoice, possibleDuplicateOf, attempts}`: `invoice` con líneas y veredictos (`confirmationCode`, `lastRejectionReason`, `duplicateAcknowledged`), `possibleDuplicateOf` informativo (solo si la factura tiene `signatureHash`, es decir, fue confirmada) y `attempts` en orden cronológico. `GET …/submissions` devuelve `{items:[…]}` con el mismo `serializeAttempt` del contrato de submit, sin `clientRequestKey`/`requestHash`/`responsePayload`.
+
+### `PATCH /api/v1/invoices/:id` (editar borrador o corregir rechazada)
 ```json
 { "expectedVersion": 3, "customerName": "Ferretería Luna", "taxMode": "EXCLUDED",
   "lines": [ { "id": "…(opcional)", "description": "…", "quantity": 2,
@@ -66,7 +72,9 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 - `200` con la factura actualizada (totales del servidor, no los del cliente). `409 VERSION_CONFLICT` si `expectedVersion` no coincide. `422 VALIDATION_ERROR` (líneas vacías, cantidades ≤ 0, bps fuera de rango, totales desbordados).
 - Tras un rechazo, el `number` **no cambia**; el intento rechazado queda intacto en el historial.
 
-### `POST /api/invoices/:id/confirm`
+**Implementado (B6.3):** el body HTTP es `.strict()` y excluye `taxRateBps` (se conserva el valor interno vigente), `idempotencyKey` y cualquier campo no declarado; la respuesta es `{invoice}` con el detalle completo. Las guardas de B2/B5 (`IMMUTABLE` → `NOT_EDITABLE` → `SUBMISSION_IN_PROGRESS` → `VERSION_CONFLICT`) se conservan intactas.
+
+### `POST /api/v1/invoices/:id/confirm`
 ```json
 // Headers: Idempotency-Key: <uuid>
 // Body: { "expectedVersion": 3, "acknowledgeDuplicate": false }
@@ -77,7 +85,7 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 - Replay con la misma clave HTTP y mismo `confirmationRequestHash` → `200` la misma factura; hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`.
 - Nota (B4): tras un `REJECTED` corregido con PATCH, la `signatureHash` cambia y el `confirmationRequestHash` almacenado conserva la del contenido original → un replay de la clave de confirmación devuelve `IDEMPOTENCY_KEY_REUSED` (la factura ya no es re-confirmable; semántica aprobada, no un bug).
 
-### `POST /api/invoices/:id/submit` (enviar / reintentar / recuperar)
+### `POST /api/v1/invoices/:id/submit` (enviar / reintentar / recuperar)
 ```json
 // Headers: Idempotency-Key: <uuid> (opcional en el contrato; el web envía uno nuevo por cada acción)
 // Body: { "expectedVersion": 4 }   // opcional; si viene y no coincide -> 409
@@ -109,8 +117,8 @@ Contenido divergente durante el envío: PATCH y submit están serializados por e
 ```
 Los resultados `REJECTED`/`NO_RESPONSE` también responden `201` con su `attempt.status` y `rejectionReason`/`responseDetail` (son resultados de negocio, informados al usuario, no errores HTTP). El `payloadHash` de un reintento debe igualar el de su operación; si no → 409 `EXTERNAL_KEY_PAYLOAD_CONFLICT` sin llamar al simulador.
 
-### `GET /api/invoices/:id/submissions`
-Historial completo ordenado por `sentAt`: cada intento con `id`, `externalIdempotencyKey`, `attemptNumber`, `status`, `payloadHash`, códigos/motivos, `sentAt/respondedAt`. Intentos de una misma operación comparten clave externa; una corrección post-rechazo muestra clave nueva.
+### `GET /api/v1/invoices/:id/submissions`
+Historial completo ordenado por `sentAt`: cada intento con `id`, `externalIdempotencyKey`, `attemptNumber`, `status`, `payloadHash`, códigos/motivos, `sentAt/respondedAt`. Intentos de una misma operación comparten clave externa; una corrección post-rechazo muestra clave nueva. **Implementado (B6.3)** como `{items:[…]}` en orden cronológico (`sentAt` asc).
 
 ## Catálogo de códigos de error
 
