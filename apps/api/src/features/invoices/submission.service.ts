@@ -434,6 +434,17 @@ async function recoverPendingSubmission(
       if (closed !== 1) {
         throw new AttemptAlreadyClosedError();
       }
+      // B1: la reconciliación no crea intento nuevo, pero si el intento
+      // reconciliado no tenía clave HTTP propia y esta solicitud trae una
+      // nueva para la factura, se persiste aquí para que su reintento
+      // pueda hacer replay. Nunca se sobrescribe una clave existente (la
+      // del remitente original sigue siendo replayable por sí misma).
+      if (clientRequestKey !== null && pending.clientRequestKey === null) {
+        await tx.externalAttempt.update({
+          where: { id: pending.id },
+          data: { clientRequestKey, requestHash },
+        });
+      }
       await updateInvoiceSubmissionMirrors(
         pending.invoiceId,
         diverged
@@ -447,7 +458,17 @@ async function recoverPendingSubmission(
     });
   } catch (error) {
     if (error instanceof AttemptAlreadyClosedError) {
-      return rereadResult(pending.id);
+      const reread = await rereadResult(pending.id);
+      // Otro envío/reconciliación ganó la carrera y ya persistió la clave:
+      // si el requestHash difiere, la clave se reutilizó con otra solicitud.
+      if (
+        clientRequestKey !== null &&
+        reread.attempt.clientRequestKey === clientRequestKey &&
+        reread.attempt.requestHash !== requestHash
+      ) {
+        throw new IdempotencyKeyReusedError();
+      }
+      return reread;
     }
     throw error;
   }
