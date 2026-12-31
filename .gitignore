@@ -21,3 +21,8 @@ playwright-report/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Documentos originales de la prueba (se conservan solo localmente;
+# excluidos del historial público de GitHub por decisión del autor)
+docs/Prueba*Pasante Full Stack.pdf
+docs/Set de pruebas - Pasante Full Stack.xlsx

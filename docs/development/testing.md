@@ -1,23 +1,25 @@
 # Estrategia de pruebas
 
-> **Estado: Etapa 1 — herramientas configuradas y verificadas con pruebas mínimas reales** (no ficticias): un smoke test del paquete compartido, un smoke test del frontend que resuelve `@dmaia/shared`, una prueba de integración HTTP de `GET /api/health` con supertest, y un E2E de Playwright que abre la página inicial.
+> **Estado: Etapas 1–3 — herramientas configuradas y verificadas localmente** (sin base de datos): smoke tests del paquete compartido y del frontend, prueba HTTP de `GET /api/health` con supertest (clasificada como unitaria), E2E de Playwright de la página inicial, y pruebas de persistencia como suite de integración separada (requieren PostgreSQL; ver más abajo).
 
 ## Herramientas
 
 | Herramienta | Uso | Configuración |
 |---|---|---|
 | Vitest | Pruebas unitarias y de integración | `apps/web/vitest.config.ts`, `apps/api/vitest.config.ts`, `packages/shared/vitest.config.ts` (entorno `node` en esta etapa) |
-| Supertest | Integración HTTP contra la app Express sin levantar puerto | dependencia de `apps/api` |
+| Supertest | Prueba HTTP de `GET /api/health` contra la app Express sin levantar puerto (suite unitaria de la API) | dependencia de `apps/api` |
 | Playwright | Pruebas end-to-end (E2E) en navegador real | `playwright.config.ts` (raíz) + `tests/e2e/` |
 
 ## Comandos
 
 ```powershell
-npm run test              # Vitest: shared + api + web (compila @dmaia/shared antes)
-npm run test:unit         # alias de npm run test (unitarias/smoke actuales)
-npm run test:integration  # Vitest solo en la API (HTTP con supertest)
+npm run test              # Vitest completo en local: shared + api + web (compila @dmaia/shared antes; incluye persistencia si hay BD)
+npm run test:unit         # Vitest unitarias sin BD: shared + web + API (src/app.test.ts, HTTP con supertest)
+npm run test:integration  # Vitest solo persistencia en la API (src/persistence.test.ts; requiere PostgreSQL + migración aplicada)
 npm run test:e2e          # Playwright (levanta el dev server web automáticamente)
 ```
+
+> `test:unit` no necesita base de datos. `test:integration` requiere una `DATABASE_URL` válida y la migración aplicada (`prisma migrate deploy` + seed); sin BD falla al conectar en `beforeAll` (esperado fuera de un entorno con PostgreSQL, p. ej. el job `integration` de CI). En la API: `test:unit` = `src/app.test.ts`, `test:integration` = `src/persistence.test.ts`, `test` = ambas.
 
 ## Playwright: instalación del navegador (una vez)
 
