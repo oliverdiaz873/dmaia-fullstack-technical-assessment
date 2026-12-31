@@ -106,6 +106,23 @@ async function makeAttempt(
   });
 }
 
+/**
+ * Exige que la operación haya sido rechazada por una FK: código P2003 de
+ * Prisma o, en algunos entornos, el error nativo 23001/RESTRICT de
+ * PostgreSQL envuelto en PrismaClientUnknownRequestError. Cualquier otro
+ * error (o éxito de la operación) hace fallar la aserción.
+ */
+async function expectForeignKeyRejection(promise: Promise<unknown>): Promise<void> {
+  const error: unknown = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).not.toBeNull();
+  const code = (error as { code?: unknown }).code;
+  const message = error instanceof Error ? error.message : String(error);
+  expect(code === "P2003" || /23001|RESTRICT|foreign key/i.test(message)).toBe(true);
+}
+
 beforeAll(async () => {
   if (!process.env.DATABASE_URL) {
     throw new Error(
@@ -197,12 +214,8 @@ describe("persistencia: relaciones y navegación", () => {
       attemptNumber: 1,
     });
 
-    await expect(prisma.invoice.delete({ where: { id: invoice.id } })).rejects.toMatchObject({
-      code: "P2003",
-    });
-    await expect(prisma.customer.delete({ where: { id: customer.id } })).rejects.toMatchObject({
-      code: "P2003",
-    });
+    await expectForeignKeyRejection(prisma.invoice.delete({ where: { id: invoice.id } }));
+    await expectForeignKeyRejection(prisma.customer.delete({ where: { id: customer.id } }));
   });
 });
 
