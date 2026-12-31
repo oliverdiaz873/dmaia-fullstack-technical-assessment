@@ -11,6 +11,7 @@ import {
   InvoiceNotEditableError,
   InvoiceNotFoundError,
   OrderWithoutInvoiceError,
+  SubmissionInProgressError,
   VersionConflictError,
 } from "../errors.js";
 import {
@@ -24,6 +25,8 @@ import {
   createInvoiceWithLines,
   findInvoiceByIdWithRelations,
   findInvoiceByOrderId,
+  hasPendingAttempt,
+  lockInvoiceRow,
   replaceInvoiceLines,
   type InvoiceLineData,
   type InvoiceWithRelations,
@@ -192,17 +195,24 @@ export async function patchInvoice(
 
   const executePatch = () =>
     prisma.$transaction(async (tx) => {
+      // Mismo lock de fila que submitInvoice: serializa PATCH con los envíos
+      // (tx1/tx2) para que el payloadHash del intento nunca quede obsoleto.
+      await lockInvoiceRow(id, tx);
       const current = await findInvoiceByIdWithRelations(id, tx);
       if (current === null) {
         throw new InvoiceNotFoundError();
       }
       // Precedencia de guardas: IMMUTABLE (ACCEPTED) → NOT_EDITABLE
-      // (CONFIRMED / SUBMISSION_UNCERTAIN) → VERSION_CONFLICT.
+      // (CONFIRMED / SUBMISSION_UNCERTAIN) → SUBMISSION_IN_PROGRESS
+      // (envío en vuelo) → VERSION_CONFLICT.
       if (current.status === "ACCEPTED") {
         throw new InvoiceImmutableError();
       }
       if (current.status !== "DRAFT" && current.status !== "REJECTED") {
         throw new InvoiceNotEditableError();
+      }
+      if (await hasPendingAttempt(id, tx)) {
+        throw new SubmissionInProgressError();
       }
       if (current.version !== parsed.expectedVersion) {
         throw new VersionConflictError();

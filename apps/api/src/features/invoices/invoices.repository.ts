@@ -1,7 +1,17 @@
-import { Prisma, type TaxMode } from "@prisma/client";
+import {
+  Prisma,
+  type AttemptStatus,
+  type ExternalAttempt,
+  type InvoiceStatus,
+  type TaxMode,
+} from "@prisma/client";
 
 import { prisma, type DbClient } from "../../lib/prisma.js";
-import type { DuplicateCandidate } from "../errors.js";
+import {
+  InvoiceCounterNotInitializedError,
+  InvoiceNotFoundError,
+  type DuplicateCandidate,
+} from "../errors.js";
 
 export const invoiceInclude = {
   customer: true,
@@ -123,7 +133,7 @@ export async function incrementInvoiceCounter(db: DbClient): Promise<number> {
     return counter.nextNumber - 1;
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new Error("InvoiceCounter no inicializado: falta la fila id=1 (seed de la Etapa 3).");
+      throw new InvoiceCounterNotInitializedError();
     }
     throw error;
   }
@@ -204,5 +214,194 @@ export async function replaceInvoiceLines(
   await db.invoiceLine.deleteMany({ where: { invoiceId } });
   await db.invoiceLine.createMany({
     data: lines.map((line) => ({ ...line, invoiceId })),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Envío al servicio externo (B5): bloqueo de fila, intentos y espejos.
+// ---------------------------------------------------------------------------
+
+/**
+ * Bloquea la fila de la factura hasta el fin de la tx (`SELECT … FOR UPDATE`).
+ * Es el punto de serialización de `submitInvoice`: dos envíos concurrentes
+ * sobre la misma factura se ordenan aquí y el segundo ve el intento
+ * `PENDING` ya confirmado por el primero. Prisma no expone row-lock; la
+ * query raw es la vía explícita y única del repo para este fin.
+ */
+export async function lockInvoiceRow(id: string, db: DbClient): Promise<void> {
+  const rows = await db.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "invoices" WHERE "id" = ${id} FOR UPDATE`;
+  if (rows.length === 0) {
+    throw new InvoiceNotFoundError();
+  }
+}
+
+/** ¿Existe algún intento `PENDING` para la factura? (guarda de PATCH durante envíos.) */
+export async function hasPendingAttempt(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<boolean> {
+  const pending = await db.externalAttempt.findFirst({
+    where: { invoiceId, status: "PENDING" },
+    select: { id: true },
+  });
+  return pending !== null;
+}
+
+/** Intento creado por una clave HTTP concreta (alcance por factura). */
+export async function findAttemptByClientRequestKey(
+  invoiceId: string,
+  clientRequestKey: string,
+  db: DbClient = prisma,
+): Promise<ExternalAttempt | null> {
+  return db.externalAttempt.findUnique({
+    where: { invoiceId_clientRequestKey: { invoiceId, clientRequestKey } },
+  });
+}
+
+/** Intento más reciente de la factura (cualquier estado). */
+export async function findLatestAttemptForInvoice(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<ExternalAttempt | null> {
+  return db.externalAttempt.findFirst({
+    where: { invoiceId },
+    orderBy: [{ sentAt: "desc" }, { createdAt: "desc" }],
+  });
+}
+
+/** Último intento con veredicto `REJECTED`: identifica la operación rechazada. */
+export async function findLatestRejectedAttempt(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<ExternalAttempt | null> {
+  return db.externalAttempt.findFirst({
+    where: { invoiceId, status: "REJECTED" },
+    orderBy: [{ sentAt: "desc" }, { createdAt: "desc" }],
+  });
+}
+
+/** Claves externas de todos los intentos de la factura (para derivar el ordinal). */
+export async function listExternalKeysForInvoice(
+  invoiceId: string,
+  db: DbClient = prisma,
+): Promise<string[]> {
+  const rows = await db.externalAttempt.findMany({
+    where: { invoiceId },
+    select: { externalIdempotencyKey: true },
+  });
+  return rows.map((row) => row.externalIdempotencyKey);
+}
+
+/** Mayor `attemptNumber` persistido para una clave externa (0 si no hay). */
+export async function maxAttemptNumberForKey(
+  externalIdempotencyKey: string,
+  db: DbClient = prisma,
+): Promise<number> {
+  const agg = await db.externalAttempt.aggregate({
+    where: { externalIdempotencyKey },
+    _max: { attemptNumber: true },
+  });
+  return agg._max.attemptNumber ?? 0;
+}
+
+export interface CreateAttemptData {
+  invoiceId: string;
+  externalIdempotencyKey: string;
+  attemptNumber: number;
+  clientRequestKey: string | null;
+  /** SHA-256({invoiceId, expectedVersion}) de la solicitud HTTP. */
+  requestHash: string | null;
+  /** SHA-256 del contenido externo enviado (sin estado local). */
+  payloadHash: string;
+}
+
+/** Crea el intento físico en `PENDING` (persistido antes de llamar al servicio). */
+export async function createPendingAttempt(
+  data: CreateAttemptData,
+  db: DbClient = prisma,
+): Promise<ExternalAttempt> {
+  return db.externalAttempt.create({
+    data: { ...data, status: "PENDING" },
+  });
+}
+
+export interface CloseAttemptData {
+  confirmationCode?: string | null;
+  rejectionReason?: string | null;
+  responseDetail?: string | null;
+  responsePayload?: Prisma.InputJsonValue;
+}
+
+/**
+ * Cierra un intento `PENDING` con su veredicto de transporte/negocio.
+ * Condicional por `id + status=PENDING`: solo el primero que llega escribe
+ * (`count === 1`); un cierre concurrente (p. ej. reconciliación) obtiene 0
+ * y el llamador debe abortar su tx y releer el estado real.
+ */
+export async function closeAttempt(
+  id: string,
+  status: Extract<AttemptStatus, "ACCEPTED" | "REJECTED" | "NO_RESPONSE">,
+  data: CloseAttemptData,
+  db: DbClient = prisma,
+): Promise<number> {
+  const result = await db.externalAttempt.updateMany({
+    where: { id, status: "PENDING" },
+    data: {
+      status,
+      confirmationCode: data.confirmationCode ?? null,
+      rejectionReason: data.rejectionReason ?? null,
+      responseDetail: data.responseDetail ?? null,
+      ...(data.responsePayload !== undefined ? { responsePayload: data.responsePayload } : {}),
+      respondedAt: new Date(),
+    },
+  });
+  return result.count;
+}
+
+/** `PENDING → ABANDONED` condicional (recuperación: el ledger no conocía la clave). */
+export async function abandonPendingAttempt(id: string, db: DbClient = prisma): Promise<number> {
+  const result = await db.externalAttempt.updateMany({
+    where: { id, status: "PENDING" },
+    data: { status: "ABANDONED", respondedAt: new Date() },
+  });
+  return result.count;
+}
+
+export interface SubmissionMirrorData {
+  status: InvoiceStatus;
+  /** Solo en ACCEPTED: código del intento aceptado (inmutable después). */
+  confirmationCode?: string | null;
+  /** En REJECTED: motivo; en ACCEPTED se limpia (null). */
+  lastRejectionReason?: string | null;
+}
+
+/**
+ * Espejos de la factura tras un veredicto o una congelación: estado,
+ * `confirmationCode`/`lastRejectionReason` y `version++`. El `number` nunca
+ * se toca (se conserva para siempre una vez asignado).
+ *
+ * `bumpVersion` (default `true`) permite congelar sin consumir versión:
+ * en la recuperación de un `PENDING` viejo, la tx1 marca
+ * `SUBMISSION_UNCERTAIN` con `bumpVersion:false` y el cierre posterior
+ * (veredicto, reenvío o `STATE_UNCERTAIN`) aplica el único `version++`
+ * de la mutación lógica completa.
+ */
+export async function updateInvoiceSubmissionMirrors(
+  id: string,
+  data: SubmissionMirrorData,
+  db: DbClient = prisma,
+  bumpVersion = true,
+): Promise<void> {
+  await db.invoice.update({
+    where: { id },
+    data: {
+      status: data.status,
+      ...(data.confirmationCode !== undefined ? { confirmationCode: data.confirmationCode } : {}),
+      ...(data.lastRejectionReason !== undefined
+        ? { lastRejectionReason: data.lastRejectionReason }
+        : {}),
+      ...(bumpVersion ? { version: { increment: 1 } } : {}),
+    },
   });
 }

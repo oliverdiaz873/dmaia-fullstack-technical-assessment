@@ -136,6 +136,7 @@ model ExternalAttempt {
   externalIdempotencyKey String
   attemptNumber          Int
   clientRequestKey       String?
+  requestHash            String?
   status                 AttemptStatus @default(PENDING)
   payloadHash            String
   confirmationCode       String?
