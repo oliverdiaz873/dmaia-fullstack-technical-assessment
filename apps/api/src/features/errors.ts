@@ -6,11 +6,14 @@
  */
 export class DomainError extends Error {
   readonly code: string;
+  /** Datos adicionales para el `details` del sobre de error HTTP (B6). */
+  readonly details?: unknown;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, details?: unknown) {
     super(message);
     this.name = new.target.name;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -56,5 +59,36 @@ export class InvoiceNotEditableError extends DomainError {
 export class InvoiceImmutableError extends DomainError {
   constructor() {
     super("IMMUTABLE", "Una factura aceptada es inmutable.");
+  }
+}
+
+export class InvalidStateError extends DomainError {
+  constructor(message = "La acción no aplica al estado actual de la factura.") {
+    super("INVALID_STATE", message);
+  }
+}
+
+export class ValidationError extends DomainError {
+  constructor(message: string) {
+    super("VALIDATION_ERROR", message);
+  }
+}
+
+/** Candidata de duplicado expuesta en `details.candidates` (api-design §confirm). */
+export interface DuplicateCandidate {
+  id: string;
+  number: number | null;
+  customerNameSnapshot: string;
+  totalCents: number;
+  confirmedAt: Date | null;
+}
+
+export class PossibleDuplicateError extends DomainError {
+  constructor(candidates: DuplicateCandidate[]) {
+    super(
+      "POSSIBLE_DUPLICATE",
+      "Ya existe una factura confirmada con la misma firma en los últimos 30 días.",
+      { candidates },
+    );
   }
 }

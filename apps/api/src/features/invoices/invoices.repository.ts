@@ -1,6 +1,7 @@
 import { Prisma, type TaxMode } from "@prisma/client";
 
 import { prisma, type DbClient } from "../../lib/prisma.js";
+import type { DuplicateCandidate } from "../errors.js";
 
 export const invoiceInclude = {
   customer: true,
@@ -66,6 +67,103 @@ export async function findInvoiceByOrderId(
   return db.invoice.findUnique({ where: { orderId }, include: invoiceInclude });
 }
 
+/** Busca la factura que tenga persistida esta clave HTTP de confirmación. */
+export async function findInvoiceByConfirmationKey(
+  confirmationIdempotencyKey: string,
+  db: DbClient = prisma,
+): Promise<Prisma.InvoiceGetPayload<object> | null> {
+  return db.invoice.findUnique({ where: { confirmationIdempotencyKey } });
+}
+
+/** Ventana de duplicados: factura numerada confirmada en los últimos 30 días. */
+const DUPLICATE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Candidatas de duplicado para el chequeo de confirmación: misma
+ * `signatureHash`, otra factura, con número asignado y `confirmedAt` dentro
+ * de la ventana de 30 días. Se ejecuta **después** del incremento del
+ * contador dentro de la tx, de modo que ve todo lo confirmado y commiteado.
+ */
+export async function findDuplicateCandidates(
+  signatureHash: string,
+  excludeInvoiceId: string,
+  db: DbClient = prisma,
+): Promise<DuplicateCandidate[]> {
+  return db.invoice.findMany({
+    where: {
+      signatureHash,
+      id: { not: excludeInvoiceId },
+      number: { not: null },
+      confirmedAt: { gte: new Date(Date.now() - DUPLICATE_WINDOW_MS) },
+    },
+    select: {
+      id: true,
+      number: true,
+      customerNameSnapshot: true,
+      totalCents: true,
+      confirmedAt: true,
+    },
+    orderBy: { confirmedAt: "desc" },
+  });
+}
+
+/**
+ * Incremento atómico del contador único y devolución del número asignado.
+ * Debe llamarse **dentro** de la tx de confirmación: la fila actúa como punto
+ * de serialización de todas las confirmaciones y un rollback revierte el
+ * incremento (sin huecos por errores). Si la fila `id=1` no existe (seed no
+ * aplicado), falla de forma segura y explícita antes de tocar la factura.
+ */
+export async function incrementInvoiceCounter(db: DbClient): Promise<number> {
+  try {
+    const counter = await db.invoiceCounter.update({
+      where: { id: 1 },
+      data: { nextNumber: { increment: 1 } },
+    });
+    return counter.nextNumber - 1;
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      throw new Error("InvoiceCounter no inicializado: falta la fila id=1 (seed de la Etapa 3).");
+    }
+    throw error;
+  }
+}
+
+export interface ConfirmInvoiceData {
+  number: number;
+  signatureHash: string;
+  confirmationIdempotencyKey: string | null;
+  confirmationRequestHash: string;
+  duplicateAcknowledged: boolean;
+}
+
+/**
+ * Update condicional de confirmación por `id + version esperada + status
+ * DRAFT`: solo una escritura concurrente obtiene `count === 1`; la otra
+ * aborta su tx (el incremento del contador ya quedó revertido).
+ */
+export async function conditionalConfirmInvoice(
+  id: string,
+  expectedVersion: number,
+  data: ConfirmInvoiceData,
+  db: DbClient = prisma,
+): Promise<number> {
+  const result = await db.invoice.updateMany({
+    where: { id, version: expectedVersion, status: "DRAFT" },
+    data: {
+      number: data.number,
+      status: "CONFIRMED",
+      signatureHash: data.signatureHash,
+      confirmationIdempotencyKey: data.confirmationIdempotencyKey,
+      confirmationRequestHash: data.confirmationRequestHash,
+      duplicateAcknowledged: data.duplicateAcknowledged,
+      confirmedAt: new Date(),
+      version: { increment: 1 },
+    },
+  });
+  return result.count;
+}
+
 export interface PatchInvoiceData {
   customerId: string;
   customerNameSnapshot: string;
@@ -74,6 +172,8 @@ export interface PatchInvoiceData {
   subtotalCents: number;
   itbisCents: number;
   totalCents: number;
+  /** Recalculada al mutar una factura numerada; `null` en borradores. */
+  signatureHash: string | null;
 }
 
 /**

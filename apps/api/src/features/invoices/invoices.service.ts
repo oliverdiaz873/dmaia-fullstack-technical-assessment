@@ -35,6 +35,7 @@ import {
   type DraftLineInput,
   type PatchInvoiceInput,
 } from "./schemas.js";
+import { computeSignatureHash } from "./invoices.signature.js";
 
 /**
  * Reintenta la operación transaccional **una sola vez** solo si falló por la
@@ -228,6 +229,19 @@ export async function patchInvoice(
         }));
 
       const totals = calculateInvoiceTotals({ taxMode, taxRateBps, lines: lineInputs });
+      const lineData = toLineData(lineInputs, totals.lines);
+      // La firma de duplicados se recalcula en cada mutación de una factura
+      // **numerada** (diseño §12.7): en `REJECTED` conserva su número pero la
+      // comparación futura usa el contenido corregido. En `DRAFT` queda null.
+      const signatureHash =
+        current.number === null
+          ? null
+          : computeSignatureHash({
+              customer: { normalizedName: customer.normalizedName },
+              taxMode,
+              totalCents: totals.totalCents,
+              lines: lineData,
+            });
 
       const count = await conditionalPatchInvoice(
         id,
@@ -240,6 +254,7 @@ export async function patchInvoice(
           subtotalCents: totals.subtotalCents,
           itbisCents: totals.itbisCents,
           totalCents: totals.totalCents,
+          signatureHash,
         },
         tx,
       );
@@ -247,7 +262,7 @@ export async function patchInvoice(
         throw new VersionConflictError();
       }
 
-      await replaceInvoiceLines(id, toLineData(lineInputs, totals.lines), tx);
+      await replaceInvoiceLines(id, lineData, tx);
 
       const updated = await findInvoiceByIdWithRelations(id, tx);
       if (updated === null) {
