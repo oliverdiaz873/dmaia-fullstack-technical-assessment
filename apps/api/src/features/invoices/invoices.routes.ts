@@ -8,14 +8,20 @@ import {
   serializeInvoiceSummary,
   serializePossibleDuplicate,
 } from "./http.dto.js";
-import { listInvoicesQuerySchema } from "./http.schemas.js";
-import { getInvoiceById, getInvoiceDetail, listInvoices } from "./invoices.service.js";
+import { listInvoicesQuerySchema, patchInvoiceHttpSchema } from "./http.schemas.js";
+import {
+  getInvoiceById,
+  getInvoiceDetail,
+  listInvoices,
+  patchInvoice,
+} from "./invoices.service.js";
 import { listAttemptsByInvoice } from "./invoices.repository.js";
 
 /**
- * Rutas REST de facturas (B6.3): listados, detalle con duplicados e
- * historial de intentos. Confirmación y envío llegarán en B6.4.
- * Solo transporte: schemas estrictos, validación de `:id` y DTOs.
+ * Rutas REST de facturas (B6.3): listados, detalle con duplicados,
+ * historial de intentos y PATCH de borrador/rechazada. Confirmación y envío
+ * llegarán en B6.4. Solo transporte: schemas estrictos, validación de
+ * `:id` y DTOs.
  */
 export const invoicesRouter = Router();
 
@@ -40,4 +46,11 @@ invoicesRouter.get("/:id", async (req, res) => {
     possibleDuplicateOf: detail.possibleDuplicateOf.map(serializePossibleDuplicate),
     attempts: detail.attempts.map(serializeAttempt),
   });
+});
+
+invoicesRouter.patch("/:id", async (req, res) => {
+  const id = resourceIdParamSchema.parse(req.params.id);
+  const body = patchInvoiceHttpSchema.parse(req.body ?? {});
+  const invoice = await patchInvoice(id, body);
+  res.json({ invoice: serializeInvoiceDetail(invoice) });
 });
