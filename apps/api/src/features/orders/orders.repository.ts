@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { type Order, type OrderStatus, type ParseSource, Prisma } from "@prisma/client";
+import {
+  type Invoice,
+  type Order,
+  type OrderStatus,
+  type ParseSource,
+  Prisma,
+} from "@prisma/client";
 
 import { isPrismaUniqueViolation, prisma, type DbClient } from "../../lib/prisma.js";
 import { IdempotencyKeyReusedError, OrderNotFoundError } from "../errors.js";
@@ -52,6 +58,38 @@ export async function findOrderById(id: string, db: DbClient = prisma): Promise<
     throw new OrderNotFoundError();
   }
   return order;
+}
+
+export type OrderWithInvoice = Order & { invoice: Invoice | null };
+
+/** Orden junto con su factura (única por `orderId`); `null` si no existe. */
+export async function findOrderWithInvoice(
+  id: string,
+  db: DbClient = prisma,
+): Promise<OrderWithInvoice | null> {
+  return db.order.findUnique({ where: { id }, include: { invoice: true } });
+}
+
+export interface ListOrdersPage {
+  limit: number;
+  offset: number;
+}
+
+/**
+ * Listado paginado de órdenes (B6.1), opcionalmente filtrado por estado.
+ * Orden determinista: `createdAt` descendente con `id` como desempate estable.
+ */
+export async function listOrdersByStatus(
+  status: OrderStatus | undefined,
+  page: ListOrdersPage,
+  db: DbClient = prisma,
+): Promise<Order[]> {
+  return db.order.findMany({
+    where: status === undefined ? {} : { status },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: page.limit,
+    skip: page.offset,
+  });
 }
 
 /**

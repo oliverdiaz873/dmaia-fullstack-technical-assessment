@@ -13,6 +13,7 @@ import {
   OrderWithoutInvoiceError,
   SubmissionInProgressError,
   VersionConflictError,
+  type DuplicateCandidate,
 } from "../errors.js";
 import {
   createOrder,
@@ -23,14 +24,20 @@ import { isPrismaUniqueViolation, prisma } from "../../lib/prisma.js";
 import {
   conditionalPatchInvoice,
   createInvoiceWithLines,
+  findDuplicateCandidates,
   findInvoiceByIdWithRelations,
   findInvoiceByOrderId,
   hasPendingAttempt,
+  listAttemptsByInvoice,
+  listInvoices as listInvoiceRows,
   lockInvoiceRow,
   replaceInvoiceLines,
   type InvoiceLineData,
+  type InvoiceSummaryRow,
   type InvoiceWithRelations,
 } from "./invoices.repository.js";
+import type { ListInvoicesQuery } from "./http.schemas.js";
+import type { ExternalAttempt } from "@prisma/client";
 import {
   createDraftInputSchema,
   patchInvoiceInputSchema,
@@ -282,4 +289,42 @@ export async function patchInvoice(
     });
 
   return withCustomerUniqueRetry(executePatch);
+}
+
+// ---------------------------------------------------------------------------
+// Lecturas HTTP (B6.1): listados, detalle con duplicados e historial.
+// ---------------------------------------------------------------------------
+
+/** Listado paginado de facturas, opcionalmente filtrado por estado. */
+export async function listInvoices(query: ListInvoicesQuery): Promise<InvoiceSummaryRow[]> {
+  return listInvoiceRows({
+    status: query.status,
+    limit: query.limit,
+    offset: query.offset,
+  });
+}
+
+export interface InvoiceDetailReadModel {
+  invoice: InvoiceWithRelations;
+  /** Candidatas de duplicado informativas (misma firma, ventana 30 días). */
+  possibleDuplicateOf: DuplicateCandidate[];
+  /** Historial completo de intentos de envío en orden cronológico. */
+  attempts: ExternalAttempt[];
+}
+
+/**
+ * Detalle de lectura para `GET /api/v1/invoices/:id`: factura con líneas,
+ * `possibleDuplicateOf` informativo (solo si la factura tiene firma, es
+ * decir, fue confirmada) y el historial de intentos. Sin N+1: dos consultas
+ * acotadas además de la lectura principal.
+ */
+export async function getInvoiceDetail(id: string): Promise<InvoiceDetailReadModel> {
+  const invoice = await getInvoiceById(id);
+  const [possibleDuplicateOf, attempts] = await Promise.all([
+    invoice.signatureHash === null
+      ? Promise.resolve([])
+      : findDuplicateCandidates(invoice.signatureHash, invoice.id),
+    listAttemptsByInvoice(invoice.id),
+  ]);
+  return { invoice, possibleDuplicateOf, attempts };
 }
