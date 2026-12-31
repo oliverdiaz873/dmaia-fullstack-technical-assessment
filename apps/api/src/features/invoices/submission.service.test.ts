@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -780,5 +780,163 @@ describe("Regresión B3: cierre devuelve el intento vigente tras carrera", () =>
     });
     expect(original.status).toBe("ABANDONED");
     expect(result.invoice.status).toBe("CONFIRMED");
+  });
+});
+
+describe("Regresión L1–L4 (hallazgos de la auditoría final del PR #8)", () => {
+  it("L4/L3: divergencia durante la reconciliación → responsePayload.diverged y factura SUBMISSION_UNCERTAIN", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente L4a ${uniqueSuffix()}`, [
+      { description: "cajas de papel", quantity: 2, unitPriceCents: 80000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const payloadHash = computeSubmissionPayloadHash(invoice);
+    await prisma.simulatedExternalOperation.create({
+      data: {
+        externalIdempotencyKey: key,
+        payloadHash,
+        outcome: "ACCEPTED",
+        confirmationCode: "SIM-8888-op1",
+      },
+    });
+    const lineId = invoice.lines[0]?.id;
+    expect(lineId).toBeDefined();
+    const { consultOperation: realConsult } = await vi.importActual<
+      typeof import("../external-integration/simulator.js")
+    >("../external-integration/simulator.js");
+
+    // El contenido cambia mientras se consulta el ledger (burlando el lock):
+    // la reconciliación debe conservar el veredicto real pero congelar la
+    // factura y marcar la divergencia de forma estructurada (L3).
+    vi.mocked(consultOperation).mockImplementationOnce(async (externalKey) => {
+      await prisma.invoiceLine.update({
+        where: { id: lineId as string },
+        data: { description: "contenido alterado durante la reconciliación" },
+      });
+      return realConsult(externalKey);
+    });
+
+    const result = await submitInvoice(invoice.id, {});
+
+    expect(result.attempt.id).toBe(pending.id);
+    expect(result.attempt.status).toBe("ACCEPTED");
+    expect(result.attempt.responseDetail).toContain("divergente");
+    const payload = result.attempt.responsePayload as Record<string, unknown> | null;
+    expect(payload?.["reconciled"]).toBe(true);
+    expect(payload?.["diverged"]).toBe(true);
+    expect(result.invoice.status).toBe("SUBMISSION_UNCERTAIN");
+    expect(result.invoice.confirmationCode).toBeNull();
+  });
+
+  it("L1/L4: reenvío pierde la carrera y el vigente tiene la misma clave con OTRO requestHash → IDEMPOTENCY_KEY_REUSED", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente L1 ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 30000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const clientKey = `ck-${randomUUID()}`;
+
+    // Dentro de la consulta al ledger (fuera de tx), un envío concurrente
+    // gana: abandona el PENDING y persiste SU intento con nuestra misma
+    // clientRequestKey pero un requestHash distinto (otra expectedVersion).
+    vi.mocked(consultOperation).mockImplementationOnce(async () => {
+      await prisma.externalAttempt.update({
+        where: { id: pending.id },
+        data: { status: "ABANDONED" },
+      });
+      await prisma.externalAttempt.create({
+        data: {
+          invoiceId: invoice.id,
+          externalIdempotencyKey: key,
+          attemptNumber: 2,
+          clientRequestKey: clientKey,
+          requestHash: "f".repeat(64),
+          payloadHash: pending.payloadHash,
+          status: "ACCEPTED",
+          sentAt: new Date(),
+        },
+      });
+      return null; // el ledger no conoce la clave → ruta de reenvío
+    });
+
+    const error = await expectDomainError(
+      submitInvoice(invoice.id, { clientRequestKey: clientKey }),
+    );
+    expect(error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it("L2/L4: backstop P2002 en reenvío con misma clave y mismo requestHash → replay del intento ganador", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente L2a ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 31000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const clientKey = `ck-${randomUUID()}`;
+    // requestHash de submitInvoice sin expectedVersion: sha256([invoiceId, null]).
+    const ourRequestHash = createHash("sha256")
+      .update(JSON.stringify([invoice.id, null]))
+      .digest("hex");
+    let winnerId: string | null = null;
+
+    // La carrera ocurre entre tx1 y la tx de reenvío: el ganador persiste su
+    // intento con NUESTRA clientRequestKey y el MISMO requestHash; nuestro
+    // createPendingAttempt choca con el @unique [invoiceId, clientRequestKey].
+    vi.mocked(consultOperation).mockImplementationOnce(async () => {
+      const winner = await prisma.externalAttempt.create({
+        data: {
+          invoiceId: invoice.id,
+          externalIdempotencyKey: key,
+          attemptNumber: 2,
+          clientRequestKey: clientKey,
+          requestHash: ourRequestHash,
+          payloadHash: pending.payloadHash,
+          status: "ACCEPTED",
+          sentAt: new Date(),
+        },
+      });
+      winnerId = winner.id;
+      return null;
+    });
+
+    const result = await submitInvoice(invoice.id, { clientRequestKey: clientKey });
+
+    expect(result.replayed).toBe(true);
+    expect(result.attempt.id).toBe(winnerId);
+    expect(result.attempt.status).toBe("ACCEPTED");
+    // El PENDING original sigue intacto: su abandono quedó revertido con la tx.
+    const original = await prisma.externalAttempt.findUniqueOrThrow({
+      where: { id: pending.id },
+    });
+    expect(original.status).toBe("PENDING");
+  });
+
+  it("L2/L4: backstop P2002 en reenvío con misma clave y OTRO requestHash → IDEMPOTENCY_KEY_REUSED", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente L2b ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 32000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const clientKey = `ck-${randomUUID()}`;
+
+    vi.mocked(consultOperation).mockImplementationOnce(async () => {
+      await prisma.externalAttempt.create({
+        data: {
+          invoiceId: invoice.id,
+          externalIdempotencyKey: key,
+          attemptNumber: 2,
+          clientRequestKey: clientKey,
+          requestHash: "e".repeat(64),
+          payloadHash: pending.payloadHash,
+          status: "ACCEPTED",
+          sentAt: new Date(),
+        },
+      });
+      return null;
+    });
+
+    const error = await expectDomainError(
+      submitInvoice(invoice.id, { clientRequestKey: clientKey }),
+    );
+    expect(error.code).toBe("IDEMPOTENCY_KEY_REUSED");
   });
 });
