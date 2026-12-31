@@ -162,7 +162,15 @@ async function closeSubmission(
     });
   } catch (error) {
     if (error instanceof AttemptAlreadyClosedError) {
-      return rereadResult(attemptId);
+      // La recuperación concurrente pudo abandonar este intento y crear
+      // otro (p. ej. PENDING viejo durante una llamada lenta al servicio):
+      // devolver el intento vigente más reciente, no el ABANDONED.
+      const latest = await findLatestAttemptForInvoice(owner.invoiceId);
+      const invoice = await findInvoiceByIdWithRelations(owner.invoiceId);
+      if (latest === null || invoice === null) {
+        throw new InvoiceNotFoundError();
+      }
+      return { attempt: latest, invoice, replayed: false };
     }
     throw error;
   }
