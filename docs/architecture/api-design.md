@@ -55,6 +55,7 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
                "unitPriceCents": 150000, "discountBps": 0, "sortOrder": 0 } ] }
 ```
 - Permitido **solo** en `DRAFT` o `REJECTED`. En `CONFIRMED`/`SUBMISSION_UNCERTAIN` → 409 `NOT_EDITABLE`; en `ACCEPTED` → 409 `IMMUTABLE`.
+- **Serialización con envíos:** PATCH toma el mismo bloqueo de fila (`SELECT … FOR UPDATE`) que `submit`; si existe un intento `PENDING` para la factura → 409 `SUBMISSION_IN_PROGRESS` (precedencia: tras `NOT_EDITABLE`, antes de `VERSION_CONFLICT`). Un envío en vuelo nunca ve su payload invalidado por una edición concurrente.
 - **Cliente atómico:** en una tx se hace *find-or-create* por nombre normalizado y se fijan `customerId` + `customerNameSnapshot` (nombre canónico de la fila `Customer`) a la vez que líneas, totales recalculados en servidor y `version++`. Nunca snapshot de un cliente con `customerId` de otro.
 - `200` con la factura actualizada (totales del servidor, no los del cliente). `409 VERSION_CONFLICT` si `expectedVersion` no coincide. `422 VALIDATION_ERROR` (líneas vacías, cantidades ≤ 0, bps fuera de rango, totales desbordados).
 - Tras un rechazo, el `number` **no cambia**; el intento rechazado queda intacto en el historial.
@@ -78,6 +79,10 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 Comportamiento según estado (concurrencia serializada por la fila de factura con `SELECT … FOR UPDATE`, con re-verificación de `clientRequestKey` dentro de la tx bloqueada; intento `PENDING` persistido **antes** de llamar al simulador, cuya ejecución se serializa además por clave externa — database-design §6.3. Precedencia: 1) replay por `clientRequestKey` existente en esta factura; 2) guardas de estado/concurrencia; 3) procesamiento):
 
 Idempotencia del submit (B5): cada intento guarda `requestHash = SHA-256({invoiceId, expectedVersion})`. Misma factura + misma clave + mismo `requestHash` → replay del intento creado por esa clave (200, sin nuevo envío); misma clave + `requestHash` distinto → 409 `IDEMPOTENCY_KEY_REUSED`; la misma clave en otra factura es una operación independiente (alcance por factura).
+
+Replay en reconciliación sin reenvío (B1): cuando la recuperación de un `PENDING` viejo se resuelve por consulta al ledger **sin crear intento nuevo**, la `clientRequestKey` de esa solicitud se persiste en el intento reconciliado **solo si este no tenía clave propia** (nunca se sobrescribe la del remitente original, que sigue siendo replayable por sí misma). Con ella persistida, el reintento idéntico hace replay del intento reconciliado. Si el intento ya estaba claveado, la clave nueva no se persiste: el replay no aplica a esa solicitud y su reintento obtiene el guardia de estado determinista (`ALREADY_ACCEPTED`/`STATE_UNCERTAIN`), nunca un error de unicidad ni un duplicado.
+
+Contenido divergente durante el envío: PATCH y submit están serializados por el bloqueo de fila, y ambos cierres (envío y reconciliación) **re-verifican el `payloadHash` de la factura** dentro de la tx de cierre. Si el contenido actual difiere del enviado (solo posible burlando la serialización), el intento conserva su **veredicto real de transporte** pero la factura queda `SUBMISSION_UNCERTAIN` con `responseDetail` de divergencia — nunca `ACCEPTED`/`REJECTED` sobre contenido distinto. Es un estado terminal para la automatización (no editable ni re-enviable); la resolución es operativa/manual.
 
 | Estado de la factura | Qué hace |
 |---|---|

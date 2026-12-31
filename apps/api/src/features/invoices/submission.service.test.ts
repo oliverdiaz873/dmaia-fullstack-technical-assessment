@@ -10,11 +10,17 @@ import { computeSubmissionPayloadHash } from "./invoice-payload.js";
 import { consultOperation, submitOperation } from "../external-integration/simulator.js";
 import type { InvoiceWithRelations } from "./invoices.repository.js";
 
-// consultOperation queda espiable para simular un ledger inalcanzable
-// (STATE_UNCERTAIN); el resto del simulador funciona de verdad.
+// consultOperation y submitOperation quedan espiables: el primero simula
+// un ledger inalcanzable (STATE_UNCERTAIN); el segundo permite intercalar
+// escrituras/carreras deterministas. Sin mockImplementation el spy llama
+// a la implementación real.
 vi.mock("../external-integration/simulator.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../external-integration/simulator.js")>();
-  return { ...mod, consultOperation: vi.fn(mod.consultOperation) };
+  return {
+    ...mod,
+    consultOperation: vi.fn(mod.consultOperation),
+    submitOperation: vi.fn(mod.submitOperation),
+  };
 });
 
 // Carga apps/api/.env si existe (mismo archivo que usa Prisma CLI).
@@ -525,5 +531,254 @@ describe("B5: simulador — ledger y unicidad", () => {
       where: { externalIdempotencyKey: key },
     });
     expect(ledgerCount).toBe(1);
+  });
+});
+
+describe("Regresión M1: PATCH serializado con submit y payloadHash en cierres", () => {
+  it("patchInvoice sobre REJECTED con intento PENDING en vuelo → SUBMISSION_IN_PROGRESS", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente M1a ${uniqueSuffix()}`, [
+      { description: "horas de servicio", quantity: 1, unitPriceCents: 50000 },
+    ]);
+    const rejected = await submitInvoice(invoice.id, {});
+    expect(rejected.attempt.status).toBe("REJECTED");
+
+    // Simula un segundo envío en vuelo (op2 PENDING fresca).
+    await plantPendingAttempt(invoice, {
+      ageMs: 5_000,
+      externalKey: externalKeyFor(invoice, 2),
+    });
+
+    const error = await expectDomainError(
+      patchInvoice(invoice.id, {
+        expectedVersion: rejected.invoice.version,
+        lines: [{ description: "servicio detallado", quantity: 1, unitPriceCents: 50000 }],
+      }),
+    );
+    expect(error.code).toBe("SUBMISSION_IN_PROGRESS");
+  });
+
+  it("contenido divergente durante el envío → intento con veredicto real pero factura SUBMISSION_UNCERTAIN", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente M1b ${uniqueSuffix()}`, [
+      { description: "cajas de papel", quantity: 2, unitPriceCents: 80000 },
+    ]);
+    const lineId = invoice.lines[0]?.id;
+    expect(lineId).toBeDefined();
+    const { submitOperation: realSubmit } = await vi.importActual<
+      typeof import("../external-integration/simulator.js")
+    >("../external-integration/simulator.js");
+
+    // Escritura directa que burla el lock de fila (simula un escritor que
+    // no respeta la serialización) mientras el intento está PENDING.
+    vi.mocked(submitOperation).mockImplementationOnce(async (input) => {
+      await prisma.invoiceLine.update({
+        where: { id: lineId as string },
+        data: { description: "contenido alterado por fuera del servicio" },
+      });
+      return realSubmit(input);
+    });
+
+    const result = await submitInvoice(invoice.id, {});
+
+    // El intento conserva el veredicto real del transporte...
+    expect(result.attempt.status).toBe("ACCEPTED");
+    expect(result.attempt.responseDetail).toContain("divergente");
+    // ...pero la factura NUNCA queda ACCEPTED sobre contenido distinto.
+    expect(result.invoice.status).toBe("SUBMISSION_UNCERTAIN");
+    expect(result.invoice.confirmationCode).toBeNull();
+    const persisted = await prisma.invoice.findUniqueOrThrow({
+      where: { id: invoice.id },
+      include: { lines: true },
+    });
+    expect(persisted.lines[0]?.description).toBe("contenido alterado por fuera del servicio");
+  });
+
+  it("PATCH legítimo antes del envío → el intento hashea y envía el contenido corregido", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente M1c ${uniqueSuffix()}`, [
+      { description: "horas de servicio", quantity: 1, unitPriceCents: 50000 },
+    ]);
+    const rejected = await submitInvoice(invoice.id, {});
+    expect(rejected.attempt.status).toBe("REJECTED");
+
+    const patched = await patchInvoice(invoice.id, {
+      expectedVersion: rejected.invoice.version,
+      lines: [
+        { description: "diagnóstico eléctrico del vehículo", quantity: 1, unitPriceCents: 50000 },
+      ],
+    });
+    const result = await submitInvoice(invoice.id, {});
+
+    expect(result.attempt.status).toBe("ACCEPTED");
+    expect(result.attempt.payloadHash).toBe(computeSubmissionPayloadHash(patched));
+    expect(result.invoice.status).toBe("ACCEPTED");
+    expect(result.invoice.number).toBe(invoice.number);
+  });
+});
+
+describe("Regresión B1: replay en reconciliación sin reenvío", () => {
+  it("reconciliación con clientRequestKey nueva → el reintento hace replay del intento reconciliado", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B1a ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 25000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    await prisma.simulatedExternalOperation.create({
+      data: {
+        externalIdempotencyKey: key,
+        payloadHash: computeSubmissionPayloadHash(invoice),
+        outcome: "ACCEPTED",
+        confirmationCode: "SIM-8888-op1",
+      },
+    });
+
+    const ck = `ck-${randomUUID()}`;
+    const expectedVersion = invoice.version;
+    const first = await submitInvoice(invoice.id, { clientRequestKey: ck, expectedVersion });
+    expect(first.attempt.id).toBe(pending.id);
+    expect(first.attempt.status).toBe("ACCEPTED");
+    expect(first.attempt.clientRequestKey).toBe(ck);
+    expect(first.attempt.requestHash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Reintento idéntico → replay del intento reconciliado (sin nuevo envío).
+    const replay = await submitInvoice(invoice.id, { clientRequestKey: ck, expectedVersion });
+    expect(replay.replayed).toBe(true);
+    expect(replay.attempt.id).toBe(pending.id);
+  });
+
+  it("intento ya claveado → la clave nueva de la recuperación NO se persiste y el reintento da guardia determinista", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B1b ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 26000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const pending = await plantPendingAttempt(invoice, {
+      ageMs: 120_000,
+      externalKey: key,
+      clientRequestKey: "ck-original",
+    });
+    await prisma.simulatedExternalOperation.create({
+      data: {
+        externalIdempotencyKey: key,
+        payloadHash: computeSubmissionPayloadHash(invoice),
+        outcome: "ACCEPTED",
+        confirmationCode: "SIM-9999-op1",
+      },
+    });
+
+    const ck2 = `ck-${randomUUID()}`;
+    const first = await submitInvoice(invoice.id, { clientRequestKey: ck2 });
+    expect(first.attempt.id).toBe(pending.id);
+    // La clave del remitente original se conserva; la nueva no se escribe.
+    const persisted = await prisma.externalAttempt.findUniqueOrThrow({
+      where: { id: pending.id },
+    });
+    expect(persisted.clientRequestKey).toBe("ck-original");
+
+    // Reintento con ck2: no hay replay (nunca se persistió), pero el guardia
+    // de estado responde de forma determinista — sin P2002 ni duplicados.
+    const error = await expectDomainError(submitInvoice(invoice.id, { clientRequestKey: ck2 }));
+    expect(error.code).toBe("ALREADY_ACCEPTED");
+  });
+});
+
+describe("Regresión B2: una sola version++ por mutación lógica", () => {
+  it("reconciliación con resultado → version +1 exacto", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B2a ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 27000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    await prisma.simulatedExternalOperation.create({
+      data: {
+        externalIdempotencyKey: key,
+        payloadHash: computeSubmissionPayloadHash(invoice),
+        outcome: "ACCEPTED",
+        confirmationCode: "SIM-1111-op1",
+      },
+    });
+    const versionBefore = invoice.version;
+
+    await submitInvoice(invoice.id, {});
+    const after = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
+    expect(after.version).toBe(versionBefore + 1);
+  });
+
+  it("reenvío recuperado (ledger sin registro) → version +1 exacto", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B2b ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 28000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const versionBefore = invoice.version;
+
+    await submitInvoice(invoice.id, {});
+    const after = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
+    expect(after.version).toBe(versionBefore + 1);
+    expect(after.status).toBe("ACCEPTED");
+  });
+
+  it("consulta indeterminada → STATE_UNCERTAIN con version +1 exacto", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B2c ${uniqueSuffix()}`, [
+      { description: "ítem", quantity: 1, unitPriceCents: 29000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    await plantPendingAttempt(invoice, { ageMs: 120_000, externalKey: key });
+    const versionBefore = invoice.version;
+
+    vi.mocked(consultOperation).mockRejectedValueOnce(new Error("ledger unreachable"));
+    const error = await expectDomainError(submitInvoice(invoice.id, {}));
+    expect(error.code).toBe("STATE_UNCERTAIN");
+    const after = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
+    expect(after.status).toBe("SUBMISSION_UNCERTAIN");
+    expect(after.version).toBe(versionBefore + 1);
+  });
+});
+
+describe("Regresión B3: cierre devuelve el intento vigente tras carrera", () => {
+  it("si el intento original es abandonado durante el envío, se devuelve el intento vigente", async () => {
+    const invoice = await makeConfirmedDraft(`Cliente B3 ${uniqueSuffix()}`, [
+      { description: "cajas de vidrio", quantity: 1, unitPriceCents: 60000 },
+    ]);
+    const key = externalKeyFor(invoice, 1);
+    const { submitOperation: realSubmit } = await vi.importActual<
+      typeof import("../external-integration/simulator.js")
+    >("../external-integration/simulator.js");
+
+    // Simula una recuperación concurrente: durante la llamada al servicio,
+    // otro proceso abandona el intento PENDING y crea uno más reciente.
+    let newerId: string | null = null;
+    vi.mocked(submitOperation).mockImplementationOnce(async (input) => {
+      const original = await prisma.externalAttempt.findFirstOrThrow({
+        where: { invoiceId: invoice.id, status: "PENDING" },
+      });
+      await prisma.externalAttempt.update({
+        where: { id: original.id },
+        data: { status: "ABANDONED", respondedAt: new Date() },
+      });
+      const newer = await prisma.externalAttempt.create({
+        data: {
+          invoiceId: invoice.id,
+          externalIdempotencyKey: key,
+          attemptNumber: 2,
+          clientRequestKey: null,
+          requestHash: null,
+          payloadHash: input.payloadHash,
+          status: "PENDING",
+        },
+      });
+      newerId = newer.id;
+      return realSubmit(input);
+    });
+
+    const result = await submitInvoice(invoice.id, {});
+
+    expect(newerId).not.toBeNull();
+    // Devuelve el intento vigente (el PENDING creado por la recuperación),
+    // no el intento original abandonado.
+    expect(result.attempt.id).toBe(newerId);
+    expect(result.attempt.status).toBe("PENDING");
+    const original = await prisma.externalAttempt.findFirstOrThrow({
+      where: { invoiceId: invoice.id, attemptNumber: 1 },
+    });
+    expect(original.status).toBe("ABANDONED");
+    expect(result.invoice.status).toBe("CONFIRMED");
   });
 });
