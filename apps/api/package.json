@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:unit": "vitest run src/app.test.ts src/features/ai-parser",
-    "test:integration": "vitest run src/persistence.test.ts",
+    "test:integration": "vitest run src/persistence.test.ts src/features/orders",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts"

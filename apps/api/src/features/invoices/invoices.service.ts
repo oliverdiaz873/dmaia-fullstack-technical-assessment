@@ -10,6 +10,7 @@ import {
   InvoiceImmutableError,
   InvoiceNotEditableError,
   InvoiceNotFoundError,
+  OrderWithoutInvoiceError,
   VersionConflictError,
 } from "../errors.js";
 import {
@@ -44,7 +45,7 @@ import {
  * concurrente ganadora ya avanzó la versión, el reintento termina en
  * `VERSION_CONFLICT` limpio.
  */
-async function withCustomerUniqueRetry<T>(operation: () => Promise<T>): Promise<T> {
+export async function withCustomerUniqueRetry<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
@@ -61,7 +62,7 @@ export interface CreateDraftResult {
   replayed: boolean;
 }
 
-function toLineData(
+export function toLineData(
   lines: DraftLineInput[],
   calculated: { discountBps: number; lineTotalCents: number }[],
 ): InvoiceLineData[] {
@@ -112,7 +113,10 @@ export async function createDraft(input: CreateDraftInput): Promise<CreateDraftR
     }
     const invoice = await findInvoiceByOrderId(existingOrder.id);
     if (invoice === null) {
-      throw new Error("Orden recuperada por idempotencia sin factura asociada.");
+      // La orden existe (p. ej. NEEDS_CLARIFICATION/BLOCKED_UNSAFE creada por
+      // el parser) pero nunca tuvo borrador: error de dominio tipado, no un
+      // fallo genérico.
+      throw new OrderWithoutInvoiceError();
     }
     return { invoice, replayed: true };
   };
