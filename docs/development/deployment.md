@@ -23,8 +23,8 @@
 2. Commits pequeños en la rama; push de la rama (nunca directo a `main`).
 3. Pull Request hacia `main` con descripción de cambios, alcance y verificación realizada.
 4. CI en verde obligatorio; revisión del diff antes de fusionar.
-5. *Squash merge* y borrado de la rama de trabajo al fusionar.
-6. Protección de `main` (Ruleset al crear el repo): PR obligatorio, checks obligatorios, rama actualizada, sin force-push ni borrado.
+5. Fusión con *merge commit* (práctica real verificada en los PR #1–#3; no se usó squash) y borrado de la rama de trabajo al fusionar.
+6. Protección de `main` (**activa** desde la creación del repo): PR obligatorio, ambos checks de CI obligatorios en modo *strict*, sin force-push ni borrado.
 
 ## GitHub Actions (`.github/workflows/ci.yml`)
 
@@ -35,7 +35,7 @@ Disparado en cada push y PR contra `main` (Node 24, caché npm, concurrencia con
 | `verify` | `npm ci` → Prisma generate/validate → typecheck → lint → format check → build → `test:unit` |
 | `integration` | Servicio PostgreSQL temporal (`postgres:17-alpine`, credenciales efímeras del workflow, healthcheck `pg_isready`) → `prisma migrate deploy` → `prisma db seed` → `test:integration` (persistencia) |
 
-Notas: en CI se usa `prisma migrate deploy` (aplica migraciones versionadas, no `migrate dev` interactivo). La migración inicial existe como archivo en `apps/api/prisma/migrations/` (generada offline); aún **no se ha aplicado** en ninguna PostgreSQL local, solo se aplicará en la BD efímera de CI y, cuando haya credenciales locales válidas, en el desarrollo local.
+Notas: en CI se usa `prisma migrate deploy` (aplica migraciones versionadas, no `migrate dev` interactivo). La migración inicial existe en `apps/api/prisma/migrations/` (generada offline en la Etapa 3) y ya está **aplicada en la PostgreSQL local del proyecto y en la efímera de CI** (Etapa 4 · B0, con `DATABASE_URL` local válida en `apps/api/.env`, nunca versionada).
 
 ## Despliegue de la aplicación (pendiente de decisión)
 
@@ -44,7 +44,7 @@ Notas: en CI se usa `prisma migrate deploy` (aplica migraciones versionadas, no 
 - Base de datos PostgreSQL gestionada (gratuita) compatible con Prisma; `DATABASE_URL` solo en el entorno, nunca en el repo.
 - El destino concreto se decidirá en la etapa de entrega, junto con el video y el envío del Excel.
 
-## Comandos pendientes (NO ejecutados todavía)
+## Comandos de publicación (ejecutados en la publicación inicial)
 
 ```powershell
 # 1. Crear el repositorio público y empujar main (solo con autorización)
@@ -60,9 +60,9 @@ git push -u origin feature/etapa-2-3-diseno-y-persistencia
 
 # 3. Pull Request y fusión (tras CI en verde)
 gh pr create --base main --title "Etapas 2–3: diseño, persistencia y CI" --body "..."
-gh pr merge --squash --delete-branch
+gh pr merge --merge --delete-branch
 
-# 4. Proteger main (Ruleset vía UI/API): PR obligatorio + checks obligatorios + sin force-push
+# 4. Proteger main (ya aplicada vía API): PR obligatorio + checks obligatorios + sin force-push
 ```
 
 ## Checklist antes del primer push
@@ -71,7 +71,7 @@ gh pr merge --squash --delete-branch
 - [x] Autoría *noreply* en el commit inicial y en la config local.
 - [x] `.env` y artefactos (`node_modules`, `dist`, `.cache`) ignorados.
 - [x] CI definido (`verify` + `integration`) y validado localmente en lo posible.
-- [ ] Crear el repo remoto y pushear `main`.
-- [ ] Aplicar la migración en una PostgreSQL local real (requiere `DATABASE_URL` válida) y correr `test:integration` en local.
-- [ ] Activar la protección de `main`.
+- [x] Crear el repo remoto y pushear `main` (repo público creado; PRs #1–#3 fusionados con merge commits).
+- [x] Aplicar la migración en una PostgreSQL local real y correr `test:integration` en local (Etapa 4 · B0/B2: 24 casos en verde).
+- [x] Activar la protección de `main`.
 - [ ] Despliegue gratuito + video + envío del Excel (etapa de entrega).

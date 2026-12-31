@@ -94,7 +94,7 @@ En desarrollo, Vite reenvía `/api/*` a `http://localhost:3001`.
 
 - **CI (GitHub Actions, `.github/workflows/ci.yml`)** en cada push/PR a `main`: job `verify` (Node 24: Prisma generate/validate, typecheck, lint, format check, build y pruebas unitarias) y job `integration` (PostgreSQL efímero como servicio: `migrate deploy`, seed y pruebas de persistencia).
 - **Ramas:** trabajo siempre en ramas `feature/<etapa>-<slug>` (p. ej. `feature/etapa-3-persistencia`) desde `main`; nunca commits directos a `main` una vez creado el repositorio.
-- **Pull Requests:** cada rama se fusiona vía PR (revisión del diff + CI en verde), con *squash merge* y borrado de la rama al fusionar. La rama `main` debe protegerse con un Ruleset (PR obligatorio, checks obligatorios, sin force-push) en cuanto exista el repositorio remoto.
+- **Pull Requests:** cada rama se fusiona vía PR (revisión del diff + CI en verde) con *merge commit* —práctica real verificada en los PR #1–#3, no squash— y borrado de la rama al fusionar. La rama `main` está protegida (PR obligatorio, ambos checks de CI obligatorios en modo *strict*, sin force-push).
 
 ## Documentación
 

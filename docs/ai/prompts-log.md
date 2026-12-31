@@ -49,6 +49,13 @@ Resultado: se localizaron los dos documentos originales (PDF de la prueba y Exce
 - Auditar de solo lectura el repositorio completo (Git/CI, arquitectura, Prisma/migración/CHECKs, API, facturación, idempotencia/concurrencia, seguridad, frontend, pruebas y documentación) distinguiendo lo verificado, las inconsistencias y lo pendiente de la Etapa 4.
 - Aplicar solo correcciones de higiene: `.gitattributes` (`* text=auto eol=lf`), banners de estado desactualizados en `system-overview.md`, `database-design.md` y `ai-usage.md`, ruta relativa en este registro y este epígrafe. Sin cambios de código, esquema, migraciones ni reglas de negocio.
 
+## 2026-12-31 — Etapa 4 · B0–B2: entorno local, motor monetario y persistencia funcional
+
+- B0: configurar la PostgreSQL local (`dmaia_facturacion`) sin exponer credenciales, aplicar la migración y el seed, y dejar la suite de persistencia en verde en local (incl. el arreglo de aserciones `P2003`/`23001` para `Restrict`, commiteado aparte).
+- B1: motor monetario en `packages/shared` (normalizador RD$ a centavos sin `parseFloat`, cálculo ITBIS `EXCLUDED`/`INCLUDED` con BigInt y redondeo half-up, validación Zod) con pruebas deterministas de los casos 1, 2, 5, 6 y 7 y de formatos/límites/redondeos.
+- B2: persistencia de pedidos, clientes y borradores (repositorios + servicios, totales solo-servidor con B1, `PATCH` transaccional con lock optimista y guardas por estado, errores de dominio con los códigos del catálogo de API) y su suite de integración ampliando `persistence.test.ts` (D2); clientes en `features/customers/` (D3); órdenes nacen `DRAFT_CREATED` (D5).
+- Mantener *merge commits* como práctica real de fusión y reflejarla en la documentación (D6); ramas de trabajo por PR sin fusionar por el asistente.
+
 ## Pendiente
 
-- Registrar aquí los mandatos de la Etapa 4 en adelante (desarrollo funcional, pruebas del set de casos, despliegue y video de entrega).
+- Registrar aquí los mandatos de la Etapa 4 en adelante (B3: parser de IA simulado; pruebas del set de casos, despliegue y video de entrega).
