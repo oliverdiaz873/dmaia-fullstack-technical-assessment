@@ -75,7 +75,9 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 // Headers: Idempotency-Key: <uuid> (opcional en el contrato; el web envía uno nuevo por cada acción)
 // Body: { "expectedVersion": 4 }   // opcional; si viene y no coincide -> 409
 ```
-Comportamiento según estado (concurrencia serializada por la fila de factura, con re-verificación de `clientRequestKey` dentro de la tx bloqueada; intento `PENDING` persistido **antes** de llamar al simulador, cuya ejecución se serializa además por clave externa — database-design §6.3. Precedencia: 1) replay por `clientRequestKey` existente en esta factura; 2) guardas de estado/concurrencia; 3) procesamiento):
+Comportamiento según estado (concurrencia serializada por la fila de factura con `SELECT … FOR UPDATE`, con re-verificación de `clientRequestKey` dentro de la tx bloqueada; intento `PENDING` persistido **antes** de llamar al simulador, cuya ejecución se serializa además por clave externa — database-design §6.3. Precedencia: 1) replay por `clientRequestKey` existente en esta factura; 2) guardas de estado/concurrencia; 3) procesamiento):
+
+Idempotencia del submit (B5): cada intento guarda `requestHash = SHA-256({invoiceId, expectedVersion})`. Misma factura + misma clave + mismo `requestHash` → replay del intento creado por esa clave (200, sin nuevo envío); misma clave + `requestHash` distinto → 409 `IDEMPOTENCY_KEY_REUSED`; la misma clave en otra factura es una operación independiente (alcance por factura).
 
 | Estado de la factura | Qué hace |
 |---|---|
