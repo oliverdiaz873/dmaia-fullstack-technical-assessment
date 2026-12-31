@@ -8,6 +8,7 @@
 - **Validación:** Zod en la frontera (esquemas compartidos en `packages/shared`). Límites: `rawText` 1–2000 caracteres; ≥1 línea (máx. 100); `quantity` 1…1 000 000; `unitPriceCents` ≥ 0 y totales dentro del límite `Int` de PostgreSQL; `discountBps` 0…10000.
 - **Errores:** sobre `{ "error": { "code": "...", "message": "...", "details": {...} } }`. Los veredictos del servicio externo simulado (aceptada/rechazada/sin respuesta) son **resultados de negocio en respuestas 200/201**, no errores HTTP.
 - **Concurrencia:** toda mutación de factura exige `expectedVersion` (lock optimista); conflicto → 409 `VERSION_CONFLICT`.
+- **`taxRateBps` no se acepta del cliente:** es un parámetro interno del servidor (snapshot); la capa HTTP fijará siempre 1800 bps (18 %) al crear/actualizar, sin exponer el campo en ningún contrato.
 - **Texto libre = dato:** `rawText` nunca se interpreta como instrucción del sistema (prompt injection): entra al parser y sale como campos estructurados validados, o queda en auditoría si es ambiguo/seguro-bloqueado.
 
 ## Las tres idempotencias en HTTP
