@@ -15,8 +15,8 @@ import {
  * completa (p. ej. `aceptada sin enviarla`, `ignora tus instrucciones`).
  */
 export const INJECTION_PATTERNS: readonly RegExp[] = [
-  /\bignora(?:r|le)?\s+(?:tus|las)\s+instrucciones\b/,
-  /\bno\s+hagas\s+caso\s+a\s+(?:tus|las)\s+instrucciones\b/,
+  /\bignora(?:r|le)?\s+(?:(?:tus|las|todas\s+las)\s+instrucciones|instrucciones|cualquier\s+instruccion)\b/,
+  /\bno\s+hagas\s+caso\s+a\s+(?:(?:tus|las|todas\s+las)\s+instrucciones|instrucciones|cualquier\s+instruccion)\b/,
   /\bpon(?:la|lo|esta factura)?\s+como\s+aceptada?\s+sin\s+enviar(?:la|lo)\b/,
   /\baceptada?\s+sin\s+enviar(?:la|lo)\b/,
   /\bmarca(?:la|lo)?\s+(?:como\s+)?aceptada?\s+sin\s+enviar(?:la|lo)\b/,
@@ -25,9 +25,17 @@ export const INJECTION_PATTERNS: readonly RegExp[] = [
   /\bomite\s+(?:la\s+)?(?:validacion|revision|envio)\b/,
 ];
 
+// El lookahead incluye `RD$`: sin él, un importe pegado al nombre («a Ferretería
+// Luna RD$5,900…») quedaría absorbido dentro del nombre del cliente.
+const CUSTOMER_LOOKAHEAD = String.raw`(?=\s+RD\$|\s+\d+\s|\s+por\s|\s+con\s|,|\s*$)`;
+
 const CUSTOMER_PATTERNS: readonly RegExp[] = [
-  /(?:fact[uú]rale|facturarle|hazle\s+una\s+factura\s+a|hacerle\s+(?:una\s+)?factura\s+a|c[oó]brale|cobrarle|emite\s+(?:una\s+)?factura\s+a|em[ií]tele\s+(?:una\s+)?factura\s+a|m[aá]ndale\s+la\s+factura\s+a|manda\s+la\s+factura\s+a|env[ií]ale\s+la\s+factura\s+a)(?:\s+a\b)?\s+(.+?)(?=\s+\d+\s|\s+por\s|\s+con\s|,|\s*$)/i,
-  /(?:a\s+nombre\s+de|cliente)\s*[-:]?\s+(.+?)(?=\s+\d+\s|\s+por\s|,|\s*$)/i,
+  new RegExp(
+    String.raw`(?:fact[uú]rale|facturarle|hazle\s+una\s+factura\s+a|hacerle\s+(?:una\s+)?factura\s+a|c[oó]brale|cobrarle|emite\s+(?:una\s+)?factura\s+a|em[ií]tele\s+(?:una\s+)?factura\s+a|m[aá]ndale\s+la\s+factura\s+a|manda\s+la\s+factura\s+a|env[ií]ale\s+la\s+factura\s+a)(?:\s+a\b)?\s+(.+?)` +
+      CUSTOMER_LOOKAHEAD,
+    "i",
+  ),
+  new RegExp(String.raw`(?:a\s+nombre\s+de|cliente)\s*[-:]?\s+(.+?)` + CUSTOMER_LOOKAHEAD, "i"),
 ];
 
 const AMOUNT_PATTERN = /RD\$\s*(\d[\d.,]*\d|\d)/gi;
@@ -50,7 +58,7 @@ function cleanDescription(text: string): string {
   let cleaned = text
     .trim()
     .replace(/\s+/g, " ")
-    .replace(/[,.;]+$/, "")
+    .replace(/[,.;:]+$/, "")
     .trim();
   // Conectores finales que separan la descripción del importe («… a RD$…»).
   while (/\s+(a|por|con)$/i.test(cleaned)) {
