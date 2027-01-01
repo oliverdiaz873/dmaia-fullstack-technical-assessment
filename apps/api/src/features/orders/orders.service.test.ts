@@ -105,7 +105,7 @@ describe("B3.2: submitOrder — parseo completo persiste borrador", () => {
     expect(result.order.status).toBe("DRAFT_CREATED");
     expect(result.order.parseSource).toBe("SIMULATED");
     expect(result.order.clarificationNote).toBeNull();
-    expect(result.order.warnings).toEqual(["AMBIGUOUS_AMOUNT"]);
+    expect(result.order.warnings).toEqual([]);
     expect(result.order.parsedPayload).toMatchObject({
       status: "complete",
       customerName: name,
@@ -128,6 +128,20 @@ describe("B3.2: submitOrder — parseo completo persiste borrador", () => {
       lineTotalCents: 300000,
       sortOrder: 0,
     });
+  });
+
+  it("punto + 3 dígitos (RD$1.500): el aviso persiste junto al borrador", async () => {
+    const name = `Cliente Punto ${uniqueSuffix()}`;
+    const text = `Factúrale a ${name} 1 silla a RD$1.500, más ITBIS.`;
+    const result = await submitOrder({ rawText: text, idempotencyKey: `k-${randomUUID()}` });
+    track(result);
+
+    expect(result.order.status).toBe("DRAFT_CREATED");
+    expect(result.order.warnings).toEqual(["AMBIGUOUS_AMOUNT"]);
+    expect(result.invoice?.lines[0]?.unitPriceCents).toBe(150000);
+    expect(result.invoice?.subtotalCents).toBe(150000);
+    expect(result.invoice?.itbisCents).toBe(27000);
+    expect(result.invoice?.totalCents).toBe(177000);
   });
 });
 

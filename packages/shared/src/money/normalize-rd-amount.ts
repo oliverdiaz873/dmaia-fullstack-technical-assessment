@@ -36,8 +36,10 @@ function isValidThousandsGroups(groups: string[]): boolean {
  *
  * Reglas (diseño §8): ambos separadores ⇒ el último es el decimal; un solo
  * separador con 1–2 dígitos finales ⇒ decimal; un solo separador con 3
- * dígitos finales y parte entera de 1–3 dígitos ⇒ miles (convención RD$/en-US)
- * con advertencia `AMBIGUOUS_AMOUNT`; grupos mal formados, ceros a la
+ * dígitos finales y parte entera de 1–3 dígitos ⇒ miles (convención RD$/en-US);
+ * la advertencia `AMBIGUOUS_AMOUNT` aplica solo si el separador es el punto
+ * (RD$1.500), porque el punto también marca decimales — la coma (RD$1,500) es
+ * el separador de miles convencional y no avisa; grupos mal formados, ceros a la
  * izquierda, negativos, vacíos o desbordados ⇒ inválido (nunca se adivina en
  * silencio). Acepta un prefijo opcional `RD$`.
  */
@@ -98,9 +100,13 @@ export function normalizeRdAmount(raw: string): NormalizeRdAmountResult {
         decimalDigits = fractionPart;
       } else if (fractionPart.length === 3 && integerPart.length >= 1 && integerPart.length <= 3) {
         // Un separador + 3 dígitos: una fracción monetaria válida tiene
-        // <= 2 decimales, así que se interpreta como miles (con aviso).
+        // <= 2 decimales, así que se interpreta como miles. Solo el punto es
+        // ambiguo (también marca decimales: RD$1.500); la coma (RD$1,500) es
+        // la convención de miles RD$/en-US y no genera advertencia (B7.2).
         integerDigits = integerPart + fractionPart;
-        warnings.push("AMBIGUOUS_AMOUNT");
+        if (separator === ".") {
+          warnings.push("AMBIGUOUS_AMOUNT");
+        }
       } else {
         return invalid("INVALID_FORMAT");
       }

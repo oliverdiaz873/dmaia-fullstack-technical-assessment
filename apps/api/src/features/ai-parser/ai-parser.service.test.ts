@@ -7,7 +7,7 @@ const CASE_1 =
   "Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una y 1 mesa a RD$4,000, más ITBIS.";
 
 describe("parseOrderText: casos obligatorios del set de pruebas", () => {
-  it("caso 1: borrador completo con dos líneas y aviso por miles ambiguos", () => {
+  it("caso 1: borrador completo con dos líneas (coma de miles sin aviso)", () => {
     expect(parseOrderText(CASE_1)).toEqual({
       status: "complete",
       customerName: "Muebles Sol",
@@ -16,7 +16,7 @@ describe("parseOrderText: casos obligatorios del set de pruebas", () => {
         { description: "sillas", quantity: 2, unitPriceCents: 150000, discountBps: 0 },
         { description: "mesa", quantity: 1, unitPriceCents: 400000, discountBps: 0 },
       ],
-      warnings: ["AMBIGUOUS_AMOUNT"],
+      warnings: [],
     });
   });
 
@@ -47,7 +47,7 @@ describe("parseOrderText: casos obligatorios del set de pruebas", () => {
           discountBps: 0,
         },
       ],
-      warnings: ["AMBIGUOUS_AMOUNT"],
+      warnings: [],
     });
   });
 
@@ -95,7 +95,7 @@ describe("parseOrderText: casos obligatorios del set de pruebas", () => {
       lines: [
         { description: "horas de servicio", quantity: 3, unitPriceCents: 120000, discountBps: 0 },
       ],
-      warnings: ["AMBIGUOUS_AMOUNT"],
+      warnings: [],
     });
   });
 
@@ -111,7 +111,7 @@ describe("parseOrderText: casos obligatorios del set de pruebas", () => {
       lines: [
         { description: "cajas de papel", quantity: 4, unitPriceCents: 125000, discountBps: 1000 },
       ],
-      warnings: ["AMBIGUOUS_AMOUNT"],
+      warnings: [],
     });
   });
 
@@ -161,16 +161,32 @@ describe("parseOrderText: falsos positivos benignos no se bloquean", () => {
 
 describe("parseOrderText: formatos monetarios RD$", () => {
   it.each([
-    ["1.500", 150000],
-    ["2.500,75", 250075],
-    ["325,50", 32550],
-  ])("«RD$%s» se convierte a %i centavos", (token, cents) => {
+    ["1.500", 150000, ["AMBIGUOUS_AMOUNT"]],
+    ["2.500", 250000, ["AMBIGUOUS_AMOUNT"]],
+    ["1,500", 150000, []],
+    ["2.500,75", 250075, []],
+    ["325,50", 32550, []],
+    ["325.50", 32550, []],
+  ])("«RD$%s» se convierte a %i centavos con warnings %j", (token, cents, warnings) => {
     const result = parseOrderText(`Factúrale a Formatos RD 1 caja a RD$${token}, más ITBIS.`);
     expect(result.status).toBe("complete");
     if (result.status !== "complete") {
       throw new Error("Se esperaba un parseo completo");
     }
     expect(result.lines[0]?.unitPriceCents).toBe(cents);
+    expect(result.warnings).toEqual(warnings);
+  });
+
+  it("coma de miles y punto ambiguo en la misma orden: un solo aviso", () => {
+    const result = parseOrderText(
+      "Factúrale a Formatos Mixtos 1 caja a RD$1,500 y 1 caja grande a RD$2.500, más ITBIS.",
+    );
+    expect(result.status).toBe("complete");
+    if (result.status !== "complete") {
+      throw new Error("Se esperaba un parseo completo");
+    }
+    expect(result.lines.map((line) => line.unitPriceCents)).toEqual([150000, 250000]);
+    expect(result.warnings).toEqual(["AMBIGUOUS_AMOUNT"]);
   });
 });
 
@@ -191,6 +207,7 @@ describe("parseOrderText: datos faltantes o inválidos → aclaración, nunca in
       throw new Error("Se esperaba needs_clarification");
     }
     expect(result.missing).toEqual(["CUSTOMER"]);
+    expect(result.warnings).toEqual([]);
   });
 
   it("importe inválido (precisión imposible) → aclaración por montos", () => {
@@ -238,7 +255,7 @@ describe("parseOrderText: endurecimiento B3.3 (cliente junto a importes)", () =>
           discountBps: 0,
         },
       ],
-      warnings: ["AMBIGUOUS_AMOUNT"],
+      warnings: [],
     });
   });
 
