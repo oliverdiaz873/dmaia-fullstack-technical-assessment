@@ -103,7 +103,7 @@ test("respuesta con factura: muestra el resumen del servidor y enlaza al detalle
   await expect(page.getByText("Muebles Sol", { exact: true })).toBeVisible();
   await expect(page.getByText("RD$7,000.00")).toBeVisible();
   await expect(page.getByText("RD$8,260.00")).toBeVisible();
-  const link = page.getByRole("link", { name: /Ver detalle provisional/i });
+  const link = page.getByRole("link", { name: /Revisar borrador/i });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", "/invoices/inv-test-1");
 
@@ -132,7 +132,7 @@ test("aclaración: muestra las preguntas de la API y ninguna factura", async ({ 
 
   await expect(page.getByText(/necesita una aclaración/i)).toBeVisible();
   await expect(page.getByText(/¿Qué productos o servicios son/)).toBeVisible();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
 });
 
 test("bloqueo por contenido no permitido (BLOCKED_UNSAFE)", async ({ page }) => {
@@ -147,7 +147,7 @@ test("bloqueo por contenido no permitido (BLOCKED_UNSAFE)", async ({ page }) => 
   await page.getByTestId("btn-interpretar").click();
 
   await expect(page.getByText(/pedido bloqueado/i)).toBeVisible();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
 });
 
 test("error de validación del servidor (422) se presenta comprensible", async ({ page }) => {
@@ -195,7 +195,7 @@ test("fallo de red: reintentar reutiliza exactamente la misma clave", async ({ p
   await page.getByTestId("btn-interpretar").click();
 
   await page.getByTestId("btn-retry-same").click();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
 
   expect(captured).toHaveLength(2);
   expect(captured[0]?.idempotencyKey).toBeTruthy();
@@ -209,7 +209,7 @@ test("nueva solicitud intencional tras editar usa una clave nueva", async ({ pag
     .getByTestId("order-text")
     .fill("Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una, más ITBIS.");
   await page.getByTestId("btn-interpretar").click();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
 
   await page
     .getByTestId("order-text")
@@ -236,7 +236,7 @@ test("protección contra doble clic: una sola solicitud en curso", async ({ page
   await button.click();
   await button.dispatchEvent("click");
 
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
   expect(captured).toHaveLength(1);
 });
 
@@ -249,12 +249,12 @@ test("M-01: al modificar el texto desaparece inmediatamente la interpretación a
     .getByTestId("order-text")
     .fill("Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una, más ITBIS.");
   await page.getByTestId("btn-interpretar").click();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
   await expect(page.getByText("RD$8,260.00")).toBeVisible();
 
   await page.getByTestId("order-text").fill("Factúrale a Otro Cliente 1 caja a RD$100, más ITBIS.");
 
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
   await expect(page.getByText("RD$8,260.00")).toHaveCount(0);
   await expect(page.getByText("Muebles Sol", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Todavía no hay interpretación/)).toBeVisible();
@@ -282,19 +282,19 @@ test("M-01: durante la nueva carga y tras su error no reaparece el resultado ant
     .getByTestId("order-text")
     .fill("Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una, más ITBIS.");
   await page.getByTestId("btn-interpretar").click();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
 
   await page.getByTestId("order-text").fill("Factúrale a Otro Cliente 1 caja a RD$100, más ITBIS.");
   await page.getByTestId("btn-interpretar").click();
 
   // Mientras procesa: solo el estado de carga, nada de la factura anterior.
   await expect(page.getByText("Interpretando el pedido…")).toBeVisible();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
   await expect(page.getByText("RD$8,260.00")).toHaveCount(0);
 
   // Si la nueva solicitud falla: solo el error, nunca el resultado anterior.
   await expect(page.getByRole("alert").filter({ hasText: "Revisa los datos" })).toBeVisible();
-  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
   await expect(page.getByText("RD$8,260.00")).toHaveCount(0);
   await expect(page.getByText("Muebles Sol", { exact: true })).toHaveCount(0);
 });
