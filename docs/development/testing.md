@@ -1,6 +1,6 @@
 # Estrategia de pruebas
 
-> **Estado: Etapas 1–3 — herramientas configuradas y verificadas localmente** (sin base de datos): smoke tests del paquete compartido y del frontend, prueba HTTP de `GET /api/health` con supertest (clasificada como unitaria), E2E de Playwright de la página inicial, y pruebas de persistencia como suite de integración separada (requieren PostgreSQL; ver más abajo).
+> **Estado: aplicación funcional completa (B7.3).** Suite unitaria sin BD (shared + web + API), suite de integración de persistencia contra PostgreSQL, y E2E de Playwright: la mayoría con la red mockeada en el borde (`page.route`) y tres specs `*-real.spec.ts` gated por `DMAIA_REAL_API=1` que corren contra la API y la BD reales (requieren API levantada y una base desechable recién migrada/sembrada).
 
 ## Herramientas
 
@@ -37,7 +37,7 @@ Verificación rápida de la configuración sin abrir navegador:
 npx playwright test --list
 ```
 
-## Estructura de pruebas por feature (prevista)
+## Estructura de pruebas por feature
 
-- Cada feature (`orders`, `ai-parser`, `invoices`, `external-integration` en backend; `landing`, `orders`, `invoices`, `integrations` en frontend) agrupará sus pruebas junto a su código (`tests/` o archivos `*.test.ts`) según corresponda.
-- Prioridad para etapas posteriores: cálculos de ITBIS (incluido/excluido, descuentos, redondeo), idempotencia de reintentos, casos ambiguos/inyección del set de pruebas y flujos completos E2E de los casos obligatorios.
+- Cada feature (`orders`, `ai-parser`, `invoices`, `external-integration` en backend; `landing`, `orders`, `invoices`, `integrations` en frontend) agrupa sus pruebas junto a su código (`tests/` o archivos `*.test.ts`).
+- Cubierto: cálculos de ITBIS (incluido/excluido, descuentos, redondeo), idempotencia de reintentos HTTP y externa, casos ambiguos/inyección del set de pruebas y flujos E2E de los casos obligatorios (mockeados y reales gated).

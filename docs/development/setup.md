@@ -1,7 +1,7 @@
 # Instalación y configuración local
 
-> **Estado: Etapas 1–3.** Comandos verificados en Windows (PowerShell) con Node 24.
-> La aplicación todavía no incluye funcionalidades de negocio: solo arranca la página inicial (esqueleto) y la API con `GET /api/health`. La persistencia (esquema Prisma, migración inicial, seed y pruebas) está preparada; la migración aún no se ha aplicado en ninguna PostgreSQL local (ver «Notas por etapa»).
+> **Estado: aplicación funcional completa (B7.3).** Comandos verificados en Windows (PowerShell) con Node 24.
+> Incluye frontend (landing, pedidos, facturas), API REST, persistencia Prisma (migraciones + seed) y pruebas. La migración debe aplicarse con `prisma migrate deploy` contra una PostgreSQL propia antes de usar la app (ver «Notas»).
 
 ## Requisitos
 
@@ -24,8 +24,8 @@ Copy-Item apps\api\.env.example apps\api\.env
 # 3. Generar el cliente de Prisma (no requiere conexión a la BD)
 npm run prisma:generate
 
-# 4. (Opcional, con una PostgreSQL disponible) aplicar la migración inicial
-#    y sembrar el contador — desde apps/api, con DATABASE_URL válida en .env:
+# 4. Con una PostgreSQL disponible: aplicar migraciones y seed
+#    (desde apps/api, con DATABASE_URL válida en apps\api\.env)
 #    npx prisma migrate deploy
 #    npm run prisma:seed
 ```
@@ -54,7 +54,7 @@ npm run test:integration # Persistencia (requiere PostgreSQL + migración aplica
 npm run test:e2e       # Playwright (requiere navegador; ver testing.md)
 ```
 
-## Notas por etapa
+## Notas
 
-- El esquema Prisma (7 modelos) y la migración inicial ya existen (Etapa 3), con restricciones CHECK en el SQL. La migración se generó offline y **aún no se ha aplicado** en ninguna PostgreSQL: `npm run prisma:migrate` (`migrate dev`) requiere una conexión válida y no se usa en CI (ahí se usa `migrate deploy`); el seed del contador es idempotente (`npm run prisma:seed`).
+- El esquema Prisma (7 modelos) y las migraciones versionadas ya existen, con restricciones CHECK en el SQL. En producción/CI se usa `prisma migrate deploy` (nunca `migrate dev`); `npm run prisma:migrate` (`migrate dev`) es solo para desarrollo local con una BD de pruebas. El seed del contador es idempotente (`npm run prisma:seed`) y es **obligatorio**: sin la fila `InvoiceCounter id=1` la confirmación de facturas falla.
 - No commitees `.env`: ya está ignorado por Git; solo se versiona `.env.example`.
