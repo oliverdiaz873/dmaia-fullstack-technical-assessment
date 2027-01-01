@@ -37,12 +37,71 @@ Disparado en cada push y PR contra `main` (Node 24, caché npm, concurrencia con
 
 Notas: en CI se usa `prisma migrate deploy` (aplica migraciones versionadas, no `migrate dev` interactivo). La migración inicial existe en `apps/api/prisma/migrations/` (generada offline en la Etapa 3) y ya está **aplicada en la PostgreSQL local del proyecto y en la efímera de CI** (Etapa 4 · B0, con `DATABASE_URL` local válida en `apps/api/.env`, nunca versionada).
 
-## Despliegue de la aplicación (pendiente de decisión)
+## Despliegue de la aplicación (plan aprobado — USD $0/mes)
 
-- Frontend (`apps/web`): sitio estático (`npm run build:web`), publicable en cualquier hosting gratuito.
-- Backend (`apps/api`): proceso Node (`npm run build:api` + `npm run start`) con `PORT` y `DATABASE_URL` por variables de entorno de la plataforma.
-- Base de datos PostgreSQL gestionada (gratuita) compatible con Prisma; `DATABASE_URL` solo en el entorno, nunca en el repo.
-- El destino concreto se decidirá en la etapa de entrega, junto con el video y el envío del Excel.
+Arquitectura objetivo: **Vercel Hobby** (frontend estático) + **Render Free** (API Node) + **Neon Free** (PostgreSQL). Sin tarjetas, sin facturación automática; se aceptan cold starts y cuotas de los planes gratuitos. Render y Neon son proveedores definitivos.
+
+### Conexión frontend ↔ API (mismo origen)
+
+El cliente HTTP (`apps/web/src/lib/api/client.ts`) llama siempre a rutas relativas `/api/v1/...`; no usa `VITE_API_BASE_URL`. Por tanto el frontend se sirve desde Vercel y `/api/*` se reescribe hacia Render con `apps/web/vercel.json`, de modo que la llamada es **same-origin**: no hace falta CORS ni exponer la URL de la API en el bundle. La URL real de Render se escribe en `vercel.json` (o en el dashboard de Vercel) cuando el servicio exista — hoy es un placeholder documentado.
+
+### Base de datos — Neon (rama `demo`)
+
+1. Crear proyecto Neon (plan Free) y una **branch `demo`** para los datos de demostración. Para las pruebas E2E de los casos obligatorios se creará una **branch Neon independiente** (p. ej. `e2e`) — nunca se mezclarán datos.
+2. En Neon dashboard → Connect, copiar dos cadenas del mismo branch:
+   - **Pooled** (host con sufijo `-pooler`): es la `DATABASE_URL` de runtime de la API en Render (el pooler de Neon es compatible con el pool de conexiones de Prisma).
+   - **Directa** (host sin `-pooler`): se usa **solo** para migraciones y seed, pasándola como `DATABASE_URL` del comando (el `schema.prisma` no tiene `directUrl`: hacerlo obligatorio rompería `prisma generate`/`validate` en CI y en cualquier `.env` local sin la variable — verificado con Prisma 6.19.3).
+
+### Migraciones y seed (manual, una vez por entorno)
+
+```bash
+# Desde la raíz del repo, con la conexión DIRECTA de Neon en DATABASE_URL:
+cd apps/api
+DATABASE_URL="postgresql://<usuario>:<clave>@<host-directo>.neon.tech/<bd>?schema=public&sslmode=require" \
+  npx prisma migrate deploy
+DATABASE_URL="postgresql://<usuario>:<clave>@<host-directo>.neon.tech/<bd>?schema=public&sslmode=require" \
+  npm run prisma:seed
+```
+
+- `migrate deploy` aplica las migraciones versionadas de `apps/api/prisma/migrations/` (nunca `migrate dev` en producción).
+- `prisma:seed` solo crea la fila `InvoiceCounter(id=1)`; es idempotente y no pisa datos. **Sin ella, la confirmación de facturas falla** con `INVOICE_COUNTER_MISSING`.
+- En Windows/PowerShell la sintaxis es `$env:DATABASE_URL="..."; npx prisma migrate deploy`.
+- Orden seguro por release: aplicar migraciones **antes** de desplegar la API cuando el cambio de esquema sea aditivo (las migraciones actuales lo son).
+
+### Backend — Render Free (Web Service)
+
+- Repo GitHub conectado; Root Directory: `apps/api` si Render lo permite con install desde raíz, o raíz del monorepo con comandos ajustados (ver "Comandos desde la raíz" abajo).
+- **Build Command**: `npm ci && npm run build -w @dmaia/shared && npm run build -w @dmaia/api`
+- **Start Command**: `node apps/api/dist/index.js` (equivale a `npm run start -w @dmaia/api`)
+- **Health Check Path**: `/api/health` (devuelve `{status:"ok"}` sin tocar la BD — verifica proceso, no datos).
+- **Variables de entorno**: `NODE_ENV=production`, `PORT` (la inyecta Render; la app ya la lee), `DATABASE_URL` = pooled de Neon. `DIRECT_URL` no es necesaria en Render (las migraciones se ejecutan manual/local).
+- Node: fijar `NODE_VERSION=24` (CI usa 24; `engines` exige ≥20.19).
+
+### Frontend — Vercel Hobby
+
+- Proyecto conectado al repo; **Root Directory**: `apps/web`; Framework: Vite.
+- **Install Command**: `cd ../.. && npm ci` (workspaces: las dependencias raíz y `@dmaia/shared` solo se instalan desde la raíz).
+- **Build Command**: `cd ../.. && npm run build -w @dmaia/shared && npm run build -w @dmaia/web` (shared debe compilarse antes: web/api resuelven `@dmaia/shared` a `dist/`).
+- **Output Directory**: `dist` (relativo a `apps/web`; Vite ya emite ahí).
+- Sin variables de entorno obligatorias. Rewrite `/api/:path*` → `https://<api>.onrender.com/api/:path*` en `vercel.json` o en el dashboard.
+- Hobby no permite uso comercial; esta entrega es una prueba técnica sin ánimo de lucro. Si las condiciones cambiaran, alternativas gratuitas sin restricción equivalente: **Cloudflare Pages** o **Netlify Free**.
+
+### Comandos desde la raíz del monorepo (verificación)
+
+| Propósito | Comando |
+|---|---|
+| Build completo (shared → api → web) | `npm run build` |
+| Build solo web | `npm run build:web` (requiere `npm run build:shared` previo) |
+| Build solo api | `npm run build:api` (idem) |
+| Arranque api (tras build) | `npm run start -w @dmaia/api` → `node apps/api/dist/index.js` |
+| Prisma generate | `npm run prisma:generate` (= `prisma generate` en `apps/api`) |
+
+### Limitaciones de los planes gratuitos (verificar vigencia al desplegar)
+
+- **Render Free**: el servicio se suspende tras ~15 min sin tráfico → cold start de ~30-60 s en el primer request; ~750 h/mes de instancia; RAM 512 MB; un web service free por cuenta.
+- **Neon Free**: compute con scale-to-zero (cold start de BD ~1 s), ~0.5 GB storage por branch/proyecto, cuotas de branches y proyectos limitadas.
+- **Vercel Hobby**: uso no comercial, límites de ancho de banda y builds.
+- Coste total estimado: **USD $0/mes**.
 
 ## Comandos de publicación (ejecutados en la publicación inicial)
 
