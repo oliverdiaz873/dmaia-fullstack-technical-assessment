@@ -1,6 +1,6 @@
 # Publicación en GitHub y estrategia de despliegue
 
-> **Estado real (actualizado tras B7.3):** el repositorio público **ya existe**, el primer push se realizó y `main` contiene toda la aplicación (B7.3 fusionada vía PRs #13–#17). La protección de `main` está activa y el CI corre en cada PR.
+> **Estado real (actualizado tras B7.3):** el repositorio público **ya existe**, el primer push se realizó y `main` contiene toda la aplicación (B7.3 fusionada vía PRs #13, #14, #15 y #17). La protección de `main` está activa y el CI corre en cada PR.
 > **Pendiente:** el despliegue gratuito de la aplicación (Frontend + API + base de datos) y los entregables de la prueba (video, Excel completado). Nada de lo descrito en "Comandos de publicación" debe volver a ejecutarse — esa sección es un registro histórico.
 
 ## Requisitos de la entrega (según el enunciado)
@@ -137,7 +137,7 @@ Si se usara Vercel (documentado por si acaso):
 
 ## Comandos de publicación inicial — REGISTRO HISTÓRICO (ya ejecutados, NO repetir)
 
-Todo lo de esta sección se completó durante la publicación inicial del repositorio. **No volver a ejecutar** `gh repo create`, el primer push ni los pasos de PR: el repo público existe, `main` está protegido y los PRs #1–#17 ya están fusionados. Se conserva solo como constancia de lo realizado.
+Todo lo de esta sección se completó durante la publicación inicial del repositorio. **No volver a ejecutar** `gh repo create`, el primer push ni los pasos de PR: el repo público existe, `main` está protegido y todos los PRs de funcionalidades están fusionados — el PR #16 (esta preparación de despliegue) sigue abierto y pendiente de revisión. Se conserva solo como constancia de lo realizado.
 
 ```powershell
 # 1. [EJECUTADO] Crear el repositorio público y empujar main
@@ -149,7 +149,7 @@ gh repo create dmaia-fullstack-technical-assessment --public `
 git switch -c feature/etapa-2-3-diseno-y-persistencia
 git push -u origin feature/etapa-2-3-diseno-y-persistencia
 
-# 3. [EJECUTADO] Pull Requests y fusiones (PRs #1–#17, merge commits)
+# 3. [EJECUTADO] Pull Requests y fusiones de funcionalidades (merge commits; el PR #16 sigue abierto)
 gh pr create --base main --title "..." --body "..."
 gh pr merge --merge --delete-branch
 
@@ -164,6 +164,6 @@ gh pr merge --merge --delete-branch
 - [x] Autoría *noreply* en el commit inicial y en la config local.
 - [x] `.env` y artefactos (`node_modules`, `dist`, `.cache`) ignorados.
 - [x] CI definido (`verify` + `integration`) y en verde en `main`.
-- [x] Repositorio público creado, `main` protegido y PRs #1–#17 fusionados (B7.3 completa).
+- [x] Repositorio público creado, `main` protegido y todos los PRs de funcionalidades fusionados (B7.3 completa: PRs #13, #14, #15 y #17). El PR #16 de preparación del despliegue permanece abierto.
 - [x] Aplicar la migración en una PostgreSQL local real y correr `test:integration` en local (Etapa 4 · B0/B2: 24 casos en verde).
 - [ ] Despliegue gratuito (Netlify + Render + Neon, USD $0) + video + envío del Excel (etapa de entrega).
