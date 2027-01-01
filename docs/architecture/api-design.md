@@ -46,7 +46,7 @@
                             "unitPriceCents": 150000, "discountBps": 0, "lineTotalCents": 300000, "sortOrder": 0 } /* … */ ] }
 }
 ```
-Sin factura si la orden queda `NEEDS_CLARIFICATION` (con `clarificationNote` pregunta) o `BLOCKED_UNSAFE` (con advertencia `UNSAFE_INSTRUCTION_IGNORED`): respuesta `201` con `"invoice": null`. El texto aclarado se envía como **orden nueva**; el `rawText` original nunca se modifica. `422 VALIDATION_ERROR` si el texto es vacío/excesivo o un monto es irreparablemente ambiguo (ver normalizador en database-design §8; los ambiguos-pero-convencionales se parsean con advertencia `AMBIGUOUS_AMOUNT` visible en el borrador).
+Sin factura si la orden queda `NEEDS_CLARIFICATION` (con `clarificationNote` pregunta) o `BLOCKED_UNSAFE` (con advertencia `UNSAFE_INSTRUCTION_IGNORED`): respuesta `201` con `"invoice": null`. El texto aclarado se envía como **orden nueva**; el `rawText` original nunca se modifica. `422 VALIDATION_ERROR` si el texto es vacío/excesivo o un monto es irreparablemente ambiguo (ver normalizador en database-design §8; los importes con punto + 3 dígitos se parsean como miles con advertencia `AMBIGUOUS_AMOUNT` visible en el borrador, mientras que la coma de miles convencional RD$ no genera advertencia).
 
 **Implementado (B6.2):** el body HTTP solo admite `{rawText}` (`.strict()`); `parseSource` se fuerza a `SIMULATED` en servidor. La respuesta es `{order, invoice|null}` con `order` resumido (`id`, `status`, `warnings`, `clarificationNote`, `createdAt`) e `invoice` con líneas cuando existe (`DRAFT_CREATED`); `201` al crear, `200` en replay.
 
