@@ -14,4 +14,14 @@ export default defineConfig({
       },
     },
   },
+  // Mismo proxy para `vite preview` (build de producción en local).
+  preview: {
+    port: 4173,
+    proxy: {
+      "/api": {
+        target: "http://localhost:3001",
+        changeOrigin: true,
+      },
+    },
+  },
 });

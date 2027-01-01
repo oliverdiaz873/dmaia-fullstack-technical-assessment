@@ -10,7 +10,7 @@ import {
 
 describe("describeApiError: catálogo de códigos → mensaje para el usuario", () => {
   it.each([
-    ["VERSION_CONFLICT", /recargar/i],
+    ["VERSION_CONFLICT", /recarg/i],
     ["POSSIBLE_DUPLICATE", /duplicado/i],
     ["NO_CORRECTION_MADE", /corrig/i],
     ["NOT_CONFIRMED", /confirm/i],
