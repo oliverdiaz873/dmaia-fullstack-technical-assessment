@@ -4,7 +4,7 @@
 
 Aplicación web de **facturación asistida por IA**: una persona escribe un pedido en lenguaje natural (como por WhatsApp), el sistema lo interpreta para armar un **borrador de factura**; la persona lo revisa y corrige; al confirmar se calcula el ITBIS (18 %), se asigna un **número consecutivo**, se guarda en PostgreSQL y se envía a un **servicio externo simulado** que acepta, rechaza o no responde.
 
-> **Estado real del proyecto:** aplicación funcional completa (frontend + API + persistencia + pruebas). El **parser de IA y el servicio externo están simulados** de forma determinista dentro del proyecto (ver «Parser y servicio externo simulados»). El **despliegue público está en preparación** (Vercel + Render + Neon, presupuesto USD $0); aún no hay URL publicada — la configuración está documentada en [docs/development/deployment.md](docs/development/deployment.md).
+> **Estado real del proyecto:** aplicación funcional completa (frontend + API + persistencia + pruebas). El **parser de IA y el servicio externo están simulados** de forma determinista dentro del proyecto (ver «Parser y servicio externo simulados»). El **despliegue público está en preparación** (Netlify + Render + Neon, presupuesto USD $0); aún no hay URL publicada — la configuración está documentada en [docs/development/deployment.md](docs/development/deployment.md).
 
 ## Stack
 
