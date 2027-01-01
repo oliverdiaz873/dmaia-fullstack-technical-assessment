@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../lib/api/errors";
-import { getInvoiceDetail, patchInvoice } from "./api";
+import { confirmInvoice, getInvoiceDetail, listInvoices, patchInvoice, submitInvoice } from "./api";
 import type { PatchInvoiceBody } from "./invoice-form";
 
 const fetchMock = vi.fn();
@@ -79,5 +79,104 @@ describe("patchInvoice (PATCH /api/v1/invoices/:id)", () => {
       code: "VERSION_CONFLICT",
       status: 409,
     });
+  });
+});
+
+describe("listInvoices (GET /api/v1/invoices)", () => {
+  it("construye la query solo con los parámetros presentes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ items: [], limit: 20, offset: 40 }),
+      }),
+    );
+    await listInvoices({ status: "ACCEPTED", limit: 20, offset: 40 });
+    const url = String(fetchMock.mock.calls[0]?.[0]);
+    expect(url).toContain("/api/v1/invoices?");
+    expect(url).toContain("status=ACCEPTED");
+    expect(url).toContain("limit=20");
+    expect(url).toContain("offset=40");
+  });
+
+  it("sin parámetros no agrega query", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ items: [], limit: 20, offset: 0 }),
+      }),
+    );
+    await listInvoices();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/v1/invoices");
+  });
+});
+
+describe("confirmInvoice (POST …/confirm)", () => {
+  it("envía expectedVersion y la clave por header", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ invoice: { id: "inv-1", number: 7, status: "CONFIRMED" } }),
+      }),
+    );
+    const res = await confirmInvoice("inv-1", { expectedVersion: 3 }, "confirm-key");
+    expect(res.invoice.number).toBe(7);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/invoices/inv-1/confirm");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ expectedVersion: 3 });
+    expect(new Headers(init.headers).get("Idempotency-Key")).toBe("confirm-key");
+  });
+
+  it("el intento reconocido incluye acknowledgeDuplicate:true", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ invoice: { id: "inv-1", number: 8, status: "CONFIRMED" } }),
+      }),
+    );
+    await confirmInvoice(
+      "inv-1",
+      { expectedVersion: 3, acknowledgeDuplicate: true },
+      "confirm-key-2",
+    );
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      expectedVersion: 3,
+      acknowledgeDuplicate: true,
+    });
+  });
+});
+
+describe("submitInvoice (POST …/submit)", () => {
+  it("envía expectedVersion y la clave por header y devuelve attempt+invoiceStatus", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 201,
+        text: async () =>
+          JSON.stringify({
+            attempt: { id: "a1", status: "ACCEPTED", confirmationCode: "SIM-0007-op1" },
+            invoiceStatus: "ACCEPTED",
+          }),
+      }),
+    );
+    const res = await submitInvoice("inv-1", { expectedVersion: 4 }, "submit-key");
+    expect(res.invoiceStatus).toBe("ACCEPTED");
+    expect(res.attempt.confirmationCode).toBe("SIM-0007-op1");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/invoices/inv-1/submit");
+    expect(JSON.parse(String(init.body))).toEqual({ expectedVersion: 4 });
+    expect(new Headers(init.headers).get("Idempotency-Key")).toBe("submit-key");
   });
 });

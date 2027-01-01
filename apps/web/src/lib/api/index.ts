@@ -8,6 +8,7 @@ export {
   type ApiErrorInfo,
 } from "./errors";
 export { newIdempotencyKey } from "./idempotency";
+export { RetainedKeyStore, requestFingerprint, type RetainedRequest } from "./retained-request";
 export type {
   Attempt,
   AttemptStatus,
