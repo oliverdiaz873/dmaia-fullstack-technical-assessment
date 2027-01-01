@@ -95,4 +95,86 @@ describe("apiRequest: errores del contrato", () => {
       status: 0,
     });
   });
+
+  it.each([
+    [200, true],
+    [502, false],
+  ])(
+    "si leer el cuerpo falla (status %i), es NETWORK_ERROR y no un error HTTP válido",
+    async (status, ok) => {
+      vi.stubGlobal(
+        "fetch",
+        fetchMock.mockResolvedValue({
+          ok,
+          status,
+          text: async () => {
+            throw new TypeError("network error reading body");
+          },
+        }),
+      );
+      const err = await apiRequest("/api/v1/invoices").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ code: "NETWORK_ERROR", status: 0 });
+    },
+  );
+
+  it("protocolo de reintento: tras NETWORK_ERROR al leer el cuerpo, el segundo intento conserva clave y texto", async () => {
+    // NewOrderPage retiene la clave exactamente cuando el error es
+    // `ApiError` con code NETWORK_ERROR; este test ejerce ese contrato con
+    // el cliente real: 1) text() rechaza en un 201 ya procesado por el
+    // servidor; 2) el llamante reintenta con la misma clave y cuerpo.
+    const body = { rawText: "Factúrale a X 1 caja a RD$100" };
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        text: async () => {
+          throw new TypeError("network error reading body");
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({ order: { id: "o1" }, invoice: null }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await apiRequest("/api/v1/orders", {
+      method: "POST",
+      body,
+      idempotencyKey: "order-key-1",
+    }).catch((e: unknown) => e);
+    expect(first).toBeInstanceOf(ApiError);
+    expect((first as ApiError).code).toBe("NETWORK_ERROR");
+
+    const second = await apiRequest<{ order: { id: string } }>("/api/v1/orders", {
+      method: "POST",
+      body,
+      idempotencyKey: "order-key-1",
+    });
+    expect(second.order.id).toBe("o1");
+
+    const headersOf = (call: number) =>
+      new Headers((fetchMock.mock.calls[call] as [string, RequestInit])[1].headers);
+    expect(headersOf(0).get("Idempotency-Key")).toBe("order-key-1");
+    expect(headersOf(1).get("Idempotency-Key")).toBe("order-key-1");
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).toEqual(
+      body,
+    );
+  });
+
+  it("una respuesta de error HTTP válida (cuerpo legible) no se confunde con fallo de transporte", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: false,
+        status: 502,
+        text: async () => "<html>bad gateway",
+      }),
+    );
+    await expect(apiRequest("/api/v1/invoices")).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+      status: 502,
+    });
+  });
 });
