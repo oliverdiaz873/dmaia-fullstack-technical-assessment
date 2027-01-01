@@ -110,6 +110,9 @@ export function InvoiceDetailPage() {
   const [confirmRetained] = useState(() => new RetainedKeyStore());
   const [submitRetained] = useState(() => new RetainedKeyStore());
   const newLineCounter = useRef(0);
+  // Destino de foco estable cuando el opener del diálogo desaparece (p. ej.
+  // «Confirmar factura» se desmonta al pasar de DRAFT a CONFIRMED).
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   // Secuencia de cargas: cada `load` (montaje, cambio de `id` o reintento
   // manual) la incrementa; solo la última puede aplicar su resultado. Junto
   // al AbortController esto aísla el estado cuando cambia la factura en URL.
@@ -429,7 +432,11 @@ export function InvoiceDetailPage() {
         <Link to="/invoices" className={buttonClassName("ghost", "min-h-11 px-3.5 py-2")}>
           ← Facturas
         </Link>
-        <h1 className="text-[clamp(24px,3vw,32px)] font-extrabold tracking-tight text-brand-950">
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-[clamp(24px,3vw,32px)] font-extrabold tracking-tight text-brand-950"
+        >
           {invoice.number
             ? `Factura ${formatInvoiceNumber(invoice.number)}`
             : "Borrador sin número"}
@@ -775,6 +782,7 @@ export function InvoiceDetailPage() {
       <ConfirmInvoiceDialog
         open={confirmOpen}
         opener={confirmOpener}
+        fallbackFocus={headingRef.current}
         invoice={invoice}
         candidates={dupCandidates}
         acknowledge={ackDuplicate}

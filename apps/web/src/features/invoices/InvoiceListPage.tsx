@@ -92,7 +92,10 @@ export function InvoiceListPage() {
 
   const handleLoadMore = () => {
     const seq = seqRef.current;
-    void run("list-more", async () => {
+    // La clave incluye la secuencia de carga: si un «Cargar más» anterior
+    // sigue en vuelo tras un cambio de filtro, la guardia no debe bloquear
+    // la nueva petición (su respuesta ya se descarta por `seq`).
+    void run(`list-more:${seq}`, async () => {
       setLoadingMore(true);
       setMoreError(null);
       try {

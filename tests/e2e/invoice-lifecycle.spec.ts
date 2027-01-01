@@ -579,6 +579,21 @@ test("diálogo de confirmación: captura el opener y restaura el foco al cerrar"
   await expect(opener).toBeFocused();
 });
 
+test("confirmar con éxito: el foco termina en el encabezado de la factura", async ({ page }) => {
+  await mockFlow(page, draftInvoice());
+  await gotoFlow(page);
+
+  // El botón que abre el diálogo se desmonta al confirmar (DRAFT→CONFIRMED):
+  // el foco no puede quedar sobre un elemento inexistente y debe terminar
+  // en un destino estable y accesible (el encabezado de la factura).
+  await page.getByTestId("btn-open-confirm").click();
+  await page.getByTestId("btn-confirm-do").click();
+
+  const heading = page.getByRole("heading", { name: /Factura 0006/ });
+  await expect(heading).toBeVisible();
+  await expect(heading).toBeFocused();
+});
+
 test("SUBMISSION_IN_PROGRESS: aviso claro y recarga manual disponible", async ({ page }) => {
   const { captured } = await mockFlow(
     page,

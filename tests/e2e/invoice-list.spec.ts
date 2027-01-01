@@ -174,6 +174,50 @@ test("cargar más retrasado + cambio de filtro: la respuesta antigua no contamin
   expect(calls.some((c) => c.status === "ACCEPTED")).toBe(true);
 });
 
+test("cargar más justo tras cambiar de filtro: la guardia no bloquea la nueva petición", async ({
+  page,
+}) => {
+  const calls: Array<{ status: string | null; offset: string | null }> = [];
+  await page.route(/\/api\/v1\/invoices(\?.*)?$/, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const status = url.searchParams.get("status");
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    calls.push({ status, offset: url.searchParams.get("offset") });
+    const filtered = status ? ALL.filter((i) => i.status === status) : ALL;
+    const items = filtered.slice(offset, offset + limit);
+    // La segunda página del filtro ALL se retrasa para solapar el cambio.
+    if (!status && offset === 20) await new Promise((r) => setTimeout(r, 900));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items, limit, offset }),
+    });
+  });
+  await gotoList(page);
+  await expect(page.getByTestId("hist-row")).toHaveCount(20);
+
+  // «Cargar más» de ALL queda en vuelo; se cambia a DRAFT (20 filas: página
+  // llena, así que «Cargar más» sigue disponible) y se pulsa sin esperar.
+  await page.getByTestId("btn-load-more").click();
+  await page.getByTestId("filter-DRAFT").click();
+  await expect(page.getByTestId("hist-row")).toHaveCount(20);
+  await page.getByTestId("btn-load-more").click();
+
+  // La nueva petición se envía aunque la anterior todavía no haya terminado:
+  // la guardia usa una clave por secuencia de carga, no una global.
+  await expect
+    .poll(() => calls.filter((c) => c.status === "DRAFT" && c.offset === "20").length, {
+      timeout: 5000,
+    })
+    .toBe(1);
+
+  // Cuando la respuesta antigua de ALL llega, no se agrega al listado DRAFT
+  // (sus filas también son DRAFT: si se aplicara, el conteo subiría a 25).
+  await page.waitForTimeout(1200);
+  await expect(page.getByTestId("hist-row")).toHaveCount(20);
+});
+
 test("sin resultados ofrece limpiar filtros y restaura el listado", async ({ page }) => {
   const calls = await mockList(page);
   await gotoList(page);

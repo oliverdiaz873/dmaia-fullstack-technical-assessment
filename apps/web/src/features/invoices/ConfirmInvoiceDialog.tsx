@@ -14,6 +14,11 @@ export interface ConfirmInvoiceDialogProps {
    * `autoFocus` interno mueva el foco). Al cerrar, el foco vuelve a él.
    */
   opener?: HTMLElement | null;
+  /**
+   * Destino alternativo si el opener ya no está en el documento al cerrar
+   * (p. ej. «Confirmar factura» se desmonta cuando DRAFT pasa a CONFIRMED).
+   */
+  fallbackFocus?: HTMLElement | null;
   invoice: InvoiceDetail;
   /** Candidatas del 409 `POSSIBLE_DUPLICATE` (del error, no del GET). */
   candidates: DuplicateCandidate[] | null;
@@ -34,6 +39,7 @@ export interface ConfirmInvoiceDialogProps {
 export function ConfirmInvoiceDialog({
   open,
   opener,
+  fallbackFocus,
   invoice,
   candidates,
   acknowledge,
@@ -51,6 +57,8 @@ export function ConfirmInvoiceDialog({
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
   const openerRef = useRef<HTMLElement | null>(null);
+  const fallbackRef = useRef<HTMLElement | null>(null);
+  fallbackRef.current = fallbackFocus ?? null;
 
   useEffect(() => {
     if (!open) return;
@@ -85,7 +93,14 @@ export function ConfirmInvoiceDialog({
       document.removeEventListener("keydown", onKeyDown);
       const restoreTo = openerRef.current;
       openerRef.current = null;
-      restoreTo?.focus?.();
+      // Si el opener sigue montado (cancelar/Escape) el foco vuelve a él;
+      // si desapareció (confirmación exitosa cambia el estado de la
+      // factura), se usa el destino alternativo estable.
+      if (restoreTo?.isConnected) {
+        restoreTo.focus();
+      } else {
+        fallbackRef.current?.focus();
+      }
     };
   }, [open, opener]);
 
