@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../lib/api/errors";
-import { createOrder } from "./api";
+import { createOrder, getOrder } from "./api";
 import { ORDER_EXAMPLES } from "./examples";
 
 const fetchMock = vi.fn();
@@ -60,6 +60,35 @@ describe("createOrder (POST /api/v1/orders)", () => {
       code: "VALIDATION_ERROR",
       status: 422,
     });
+  });
+});
+
+describe("getOrder (GET /api/v1/orders/:id)", () => {
+  it("pide el detalle con rawText e invoiceId", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            order: {
+              id: "ord-1",
+              status: "DRAFT_CREATED",
+              warnings: [],
+              clarificationNote: null,
+              createdAt: "2027-01-01T00:00:00Z",
+              rawText: "Factúrale a Muebles Sol 2 sillas a RD$1,500 cada una, más ITBIS.",
+              invoiceId: "inv-1",
+            },
+            invoice: null,
+          }),
+      }),
+    );
+    const res = await getOrder("ord-1");
+    expect(res.order.rawText).toContain("Muebles Sol");
+    expect(res.order.invoiceId).toBe("inv-1");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/orders/ord-1");
   });
 });
 
