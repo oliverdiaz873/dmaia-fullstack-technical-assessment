@@ -7,6 +7,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * El flujo contra el backend real está en invoice-lifecycle-real.spec.ts.
  */
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- fixtures dinámicos de prueba (JSON del contrato)
 type AnyObj = Record<string, any>;
 
 const fulfillJson = (route: Route, body: unknown, status = 200) =>
