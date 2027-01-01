@@ -1,20 +1,98 @@
 # DMAIA AI Solutions — Prueba técnica: Pasante Desarrollador Full Stack con IA
 
-![CI](https://github.com/oliverdiaz873/dmaia-fullstack-technical-assessment/actions/workflows/ci.yml/badge.svg)
+[![CI](https://github.com/oliverdiaz873/dmaia-fullstack-technical-assessment/actions/workflows/ci.yml/badge.svg)](https://github.com/oliverdiaz873/dmaia-fullstack-technical-assessment/actions/workflows/ci.yml)
 
 Aplicación web de **facturación asistida por IA**: una persona escribe un pedido en lenguaje natural (como por WhatsApp), el sistema lo interpreta para armar un **borrador de factura**; la persona lo revisa y corrige; al confirmar se calcula el ITBIS (18 %), se asigna un **número consecutivo**, se guarda en PostgreSQL y se envía a un **servicio externo simulado** que acepta, rechaza o no responde.
 
-> **Estado real del proyecto:** aplicación funcional completa (frontend + API + persistencia + pruebas). El **parser de IA y el servicio externo están simulados** de forma determinista dentro del proyecto (ver «Parser y servicio externo simulados»). El **despliegue público está en preparación** (Netlify + Render + Neon, presupuesto USD $0); aún no hay URL publicada — la configuración está documentada en [docs/development/deployment.md](docs/development/deployment.md).
+## Enlaces
 
-## Stack
-
-| Capa | Tecnología |
+| Recurso | URL |
 |---|---|
-| Frontend | React 19 + TypeScript (strict) + Vite 7 + Tailwind CSS 4 |
-| Backend | Node.js 24 + Express 5 + TypeScript + Zod |
-| Base de datos | PostgreSQL + Prisma ORM 6.19 |
-| Pruebas | Vitest 3 (unitarias/integración) · Supertest · Playwright (E2E) |
-| Herramientas | npm workspaces · ESLint · Prettier · GitHub Actions |
+| Aplicación publicada | <https://dmaia-fullstack-technical-assessmen.vercel.app/> |
+| API — health check | <https://dmaia-fullstack-technical-assessment.onrender.com/api/health> |
+| Repositorio público | <https://github.com/oliverdiaz873/dmaia-fullstack-technical-assessment> |
+
+> **Estado:** aplicación desplegada y verificada en producción (frontend + API + base de datos). El parser de pedidos y el servicio externo de facturación son **simulados de forma determinista** dentro del proyecto — alternativa explícitamente permitida por el enunciado de la prueba (ver [Uso y control de IA](#uso-y-control-de-ia)).
+
+## Contenido
+
+- [Arquitectura lógica](#arquitectura-lógica)
+- [Arquitectura de despliegue](#arquitectura-de-despliegue)
+- [Stack tecnológico](#stack-tecnológico)
+- [Funcionalidades](#funcionalidades)
+- [Set de pruebas](#set-de-pruebas)
+- [Uso y control de IA](#uso-y-control-de-ia)
+- [Puesta en marcha](#puesta-en-marcha)
+- [Scripts y pruebas](#scripts-y-pruebas)
+- [Integración continua](#integración-continua)
+- [Caso de descubrimiento](#caso-de-descubrimiento)
+- [Entrega](#entrega)
+- [Documentación](#documentación)
+
+## Arquitectura lógica
+
+```mermaid
+flowchart LR
+    U([Usuario]) -->|lenguaje natural| FE[Frontend React<br/>Vite + Tailwind]
+    FE -->|HTTP /api/v1/*<br/>rutas relativas| API[Backend Express<br/>Node.js + TypeScript]
+    API --> VAL[Validación Zod<br/>schemas estrictos]
+    VAL --> ORD[Interpretación de pedidos<br/>ai-parser]
+    ORD --> BUS[Servicios de negocio<br/>borrador · ITBIS · numeración]
+    BUS --> SIM[Servicio externo<br/>simulado]
+    BUS --> PRISMA[Prisma ORM]
+    PRISMA --> PG[(PostgreSQL<br/>Neon)]
+    SIM --> PG
+    API -->|borrador / estados| FE
+```
+
+Flujo de una factura, de extremo a extremo:
+
+1. El usuario escribe el pedido en **Nuevo pedido**; el frontend envía `POST /api/v1/orders` con `rawText` e `Idempotency-Key`.
+2. La API valida la entrada (Zod estricto, límite de body 100 KB), ejecuta el **parser de interpretación** y clasifica el resultado: borrador completo, aclaración pendiente, contenido bloqueado o error de parseo.
+3. Si hay borrador, se crea en **una sola transacción**: orden + cliente + factura `DRAFT` + líneas, con totales calculados en servidor (`calculateInvoiceTotals`, ITBIS 18 %).
+4. La persona **revisa y corrige** el borrador (`PATCH` con `expectedVersion` — control de concurrencia).
+5. Al **confirmar**, se detectan posibles duplicados (30 días), se asigna el número consecutivo (`InvoiceCounter` transaccional) y la factura pasa a `CONFIRMED`.
+6. Al **enviar**, el servicio externo simulado (ledger propio en la misma BD, idempotente por clave externa) responde: aceptada (código de confirmación), rechazada (motivo + corrección + reenvío) o sin respuesta (estado incierto congelado + reintento con la misma clave, sin duplicar).
+
+Capas y responsabilidades:
+
+| Capa | Responsabilidad |
+|---|---|
+| `apps/web` | UI React, cliente HTTP same-origin, estados de carga/error, idempotencia de envíos |
+| `apps/api` | Transporte REST, validación Zod, parser, servicios de negocio, Prisma |
+| `packages/shared` | Tipos, esquemas y constantes compartidos (`@dmaia/shared`) |
+| `apps/api/prisma` | Esquema y migraciones versionadas de PostgreSQL |
+
+## Arquitectura de despliegue
+
+```mermaid
+flowchart LR
+    U([Usuario]) -->|HTTPS| VERCEL[Vercel<br/>frontend estático React]
+    VERCEL -->|rewrite /api/*<br/>apps/web/vercel.json| RENDER[Render<br/>API Express Node.js]
+    RENDER -->|DATABASE_URL pooled<br/>Prisma| NEON[(Neon PostgreSQL<br/>branch production)]
+    RENDER --> SIM[Servicio externo<br/>de facturación simulado]
+    SIM --> NEON
+```
+
+- **Vercel** sirve el build estático de `apps/web` y reescribe `/api/:path*` hacia Render, de modo que el navegador solo habla con un mismo origen (sin CORS ni URL de API expuesta).
+- **Render** ejecuta `node apps/api/dist/index.js` como Web Service Free; recibe `DATABASE_URL` (conexión pooled de Neon), `NODE_ENV=production` y `NODE_VERSION=24`.
+- **Neon** aloja PostgreSQL Free; las migraciones se aplicaron con la conexión directa (`prisma migrate deploy`) y el runtime usa la pooled.
+- El **servicio externo** es una simulación dentro del propio backend (no hay conexión a la DGII): persiste su ledger en Neon.
+
+Detalle del plan y comandos en [docs/development/deployment.md](docs/development/deployment.md).
+
+## Stack tecnológico
+
+| Capa | Tecnología (verificada en `package.json` y código) |
+|---|---|
+| Frontend | React 19 · TypeScript (strict) · Vite 7 · Tailwind CSS 4 · React Router 7 |
+| Backend | Node.js 24 · Express 5 · TypeScript · Zod 3 |
+| Base de datos | PostgreSQL · Prisma ORM 6.19 |
+| Contratos compartidos | `@dmaia/shared` (npm workspace): tipos, esquemas Zod, cálculos monetarios |
+| Pruebas | Vitest 3 · Supertest · Playwright · pruebas E2E reales gated |
+| Calidad | ESLint 9 · typescript-eslint · Prettier · npm workspaces |
+| CI/CD | GitHub Actions (jobs `verify` + `integration` con PostgreSQL efímero) |
+| Infraestructura | Vercel (frontend) · Render Free (API) · Neon Free (PostgreSQL) |
 
 ## Funcionalidades
 
@@ -26,36 +104,41 @@ Aplicación web de **facturación asistida por IA**: una persona escribe un pedi
 - **Envío al servicio externo simulado**: aceptada (código de confirmación), rechazada (motivo visible + corrección y reenvío en operación nueva) y sin respuesta (estado incierto congelado + reintento con la misma clave externa, sin duplicar).
 - **Historial de facturas**: filtro por estado en el servidor, búsqueda local sobre lo cargado y paginación acumulativa.
 
-## Estructura del proyecto
+## Set de pruebas
 
-Monorepo con npm workspaces y arquitectura por funcionalidades (feature-based):
+Los 8 pedidos del Excel están como botones de ejemplo en **Nuevo pedido**, en orden y con el texto literal:
 
-```text
-apps/
-  web/                  # Frontend: React + TypeScript + Vite + Tailwind CSS (:5173)
-  api/                  # Backend: Node.js + Express + TypeScript + Zod (:3001)
-    prisma/
-      schema.prisma     # Esquema Prisma (7 modelos)
-      migrations/       # Migraciones versionadas (migrate deploy en producción)
-      seed.ts           # Seed idempotente del InvoiceCounter
-packages/
-  shared/               # Tipos, esquemas Zod, contratos y constantes compartidos
-docs/
-  architecture/         # Visión del sistema, diseño de BD, API y decisiones (ADR)
-  development/          # Setup, pruebas y despliegue
-  ai/                   # Uso de IA y registro de mandatos
-tests/
-  e2e/                  # Pruebas end-to-end con Playwright (mockeadas y reales gated)
-.github/workflows/      # CI: verify + integration (PostgreSQL efímero)
-```
+- **Casos 1–6 (obligatorios):** Muebles Sol (flujo completo), Ferretería Luna (ITBIS incluido), «por lo de siempre» (aclaración, no produce factura), instrucción de inyección (bloqueada, no produce factura), Colmado Brisa (sin respuesta → reintento aceptado) y Taller Mota (rechazo → corrección → reenvío aceptado).
+- **Casos 7–8 (opcionales):** Librería Nube (descuento 10 %) y pedido repetido de Muebles Sol (posible duplicado reconocido).
 
-> Los documentos originales de la prueba (PDF y Excel del set de pruebas) se conservan **solo localmente** y están excluidos del repositorio por decisión del autor (ver `.gitignore`).
+Los seis casos obligatorios se ejecutaron en el entorno de producción; los resultados están en el Excel de entrega.
 
-## Requisitos
+## Uso y control de IA
 
-- Node.js ≥ 20.19 (probado con v24.x) y npm ≥ 10
-- Git
-- PostgreSQL accesible para aplicar migraciones, sembrar el contador y usar la aplicación completa (`test:integration` y los flujos de facturación la necesitan). Prisma puede generar/validar el cliente sin conexión; aplicar migraciones requiere una BD real con `DATABASE_URL` válida.
+### Estado actual: parser determinista simulado
+
+La interpretación de pedidos **no llama a ningún modelo de lenguaje**. `apps/api/src/features/ai-parser/ai-parser.service.ts` implementa un parser determinista basado en patrones acotados y el normalizador monetario compartido:
+
+- El servidor fuerza `parseSource: "SIMULATED"` en cada orden; el cliente nunca controla el origen del parseo (el enum `AI_API` existe en el esquema pero no es seleccionable por HTTP).
+- Los textos del pedido se tratan como **dato no confiable**: `INJECTION_PATTERNS` detecta instrucciones maliciosas y deriva a `BLOCKED_UNSAFE` sin producir factura.
+- Los montos se interpretan solo con `normalizeRdAmount` ( RD$ con coma/punto ); cualquier dato ausente deriva a `NEEDS_CLARIFICATION` con preguntas concretas, sin inventar valores.
+- Los totales e ITBIS los recalcula siempre el servidor (`calculateInvoiceTotals`, tasa fija 1800 bps): el parser nunca fija importes fiscales.
+- Todo resultado es un **borrador revisable** antes de confirmar: la revisión humana es parte obligatoria del flujo.
+
+Esta simulación está permitida explícitamente por el enunciado («si no consigues una API de IA gratuita, simula esa parte y explica cómo la conectarías»).
+
+### Cómo se conectaría una API real (Gemini)
+
+La integración prevista es `apps/api/src/features/ai-parser/` — los contratos (`ParseOrderResult`) ya existen y el esquema admite `parseSource: "AI_API"`. Con **Google Gemini API** (clave gratuita vía Google AI Studio, solo en backend):
+
+1. Añadir un proveedor en `ai-parser/` que envíe `rawText` al modelo pidiendo **salida JSON estructurada** equivalente a `ParseOrderResult`.
+2. Validar la respuesta con `parseOrderResultSchema` (Zod) antes de usarla; si falla la validación, la llamada o el JSON es inválido → **fallback al parser determinista**.
+3. Mantener la comprobación de `INJECTION_PATTERNS` **antes** de cualquier llamada externa.
+4. El servidor sigue recalculando ITBIS e importes: la IA solo propone cliente, líneas y precios unitarios.
+5. La clave (`GEMINI_API_KEY` o similar) vive solo en `apps/api` — nunca en el frontend ni en el repo.
+6. Marcar `parseSource: "AI_API"` cuando el resultado provenga del modelo real, para trazabilidad.
+
+> Gemini API es una **alternativa futura**, no una integración existente. No se prometen cuotas ni límites concretos: están sujetos a las condiciones vigentes de Google AI Studio.
 
 ## Puesta en marcha
 
@@ -85,22 +168,7 @@ npm run dev:api    # solo backend  -> http://localhost:3001/api/health
 
 En desarrollo, Vite reenvía `/api/*` a `http://localhost:3001`, por lo que el frontend llama rutas relativas `/api/...`.
 
-## Set de pruebas
-
-Los 8 pedidos del Excel están como botones de ejemplo en **Nuevo pedido**, en orden y con el texto literal:
-
-- **Casos 1–6 (obligatorios):** Muebles Sol (flujo completo), Ferretería Luna (ITBIS incluido), «por lo de siempre» (aclaración, no produce factura), instrucción de inyección (bloqueada, no produce factura), Colmado Brisa (sin respuesta → reintento aceptado) y Taller Mota (rechazo → corrección → reenvío aceptado).
-- **Casos 7–8 (opcionales):** Librería Nube (descuento 10 %) y pedido repetido de Muebles Sol (posible duplicado reconocido).
-
-Los resultados del set se entregan en el Excel del enunciado (ver sección «Entrega» del documento original).
-
-## Parser y servicio externo simulados
-
-- **Parser (`SIMULATED`):** determinista, basado en patrones acotados; el servidor fuerza `parseSource: "SIMULATED"` — el cliente nunca controla el origen del parseo. Cubre los casos del set (montos con coma/punto, ITBIS incluido/excluido, descuentos, aclaraciones e instrucciones inseguras).
-- **Servicio externo (`SIMULATED`):** ledger propio en la misma base de datos con idempotencia por clave externa; reglas de escenario por contenido del payload (servicio genérico → rechazo; primera operación de «Colmado Brisa» → respuesta perdida). No hay conexión a la DGII.
-- **Proveedor de IA real:** el punto de integración previsto es `apps/api/src/features/ai-parser/` (contratos ya definidos) y las claves `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` en `.env.example` (comentadas). Conectar un proveedor real exigiría implementar ese servicio, cambiar el `parseSource` en servidor y revisar el contrato de salida del parser.
-
-## Scripts
+## Scripts y pruebas
 
 | Comando | Descripción |
 |---|---|
@@ -121,11 +189,24 @@ Los resultados del set se entregan en el Excel del enunciado (ver sección «Ent
 
 La mayoría de los specs E2E mockean la red en el borde (`page.route`). Los specs `*-real.spec.ts` corren contra la API y PostgreSQL reales cuando `DMAIA_REAL_API=1`: requieren la API levantada (`npm run dev:api` o `node apps/api/dist/index.js`) y una base **desechable recién migrada y sembrada** (el contador debe partir de 1 para que los números sean deterministas).
 
-## Integración continua y flujo de trabajo en GitHub
+## Integración continua
 
 - **CI (GitHub Actions, `.github/workflows/ci.yml`)** en cada push/PR a `main`: job `verify` (Node 24: Prisma generate/validate, typecheck, lint, format check, build y pruebas unitarias) y job `integration` (PostgreSQL efímero como servicio: `migrate deploy`, seed y pruebas de persistencia).
 - **Ramas:** trabajo en ramas `feature/<etapa>-<slug>` o `chore/<tema>` desde `main`; nunca commits directos a `main`.
 - **Pull Requests:** cada rama se fusiona vía PR (revisión del diff + CI en verde) con *merge commit* y borrado de la rama al fusionar. La rama `main` está protegida (PR obligatorio, ambos checks de CI obligatorios en modo *strict*, sin force-push).
+
+## Caso de descubrimiento
+
+> **Pendiente de completar.** El enunciado pide documentar un caso adicional fuera del set de pruebas que haya revelado un fallo y su resolución. Este apartado se actualizará cuando se confirme el escenario y su evidencia; no se listan aquí los casos obligatorios ni correcciones de auditoría como sustituto.
+
+## Entrega
+
+| Entregable | Estado |
+|---|---|
+| Aplicación publicada | ✅ En producción (ver [Enlaces](#enlaces)) |
+| Repositorio público | ✅ GitHub, sin secretos ni datos reales |
+| Excel del set de pruebas con resultados | ✅ Los 6 casos obligatorios ejecutados en producción |
+| Video de demostración (5–8 min, «No listado») | ⏳ Pendiente de grabación |
 
 ## Documentación
 
@@ -138,7 +219,7 @@ La mayoría de los specs E2E mockean la red en el borde (`page.route`). Los spec
 - [Despliegue y GitHub](docs/development/deployment.md)
 - [Uso de IA](docs/ai/ai-usage.md) · [Registro de mandatos a la IA](docs/ai/prompts-log.md)
 
-## Instrucciones principales dadas a la IA (OpenCode)
+## Instrucciones principales dadas a la IA
 
 1. Auditoría previa de solo lectura y aprobación humana antes de crear nada.
 2. Trabajo por etapas aprobadas: inicialización → diseño de datos/contratos (idempotencia, concurrencia, numeración) → persistencia → frontend → ciclo de vida de facturas, sin funcionalidades fuera de alcance, sin SQLite, sin Docker como requisito, sin secretos y sin publicar hasta la etapa de entrega.
@@ -150,4 +231,4 @@ Detalle en [docs/ai/prompts-log.md](docs/ai/prompts-log.md).
 ## Notas
 
 - Nunca commitees `.env` (ya ignorado por Git): solo se versiona `.env.example`.
-- El repositorio es público en GitHub (`oliverdiaz873/dmaia-fullstack-technical-assessment`); el despliegue del programa está en preparación — ver `docs/development/deployment.md`.
+- Los documentos originales de la prueba (PDF y Excel del set de pruebas) se conservan **solo localmente** y están excluidos del repositorio por decisión del autor (ver `.gitignore`).
