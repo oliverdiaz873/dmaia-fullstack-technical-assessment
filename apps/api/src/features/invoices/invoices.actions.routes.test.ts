@@ -211,9 +211,9 @@ describe("B6.4: POST /api/v1/invoices/:id/confirm", () => {
       .send({ expectedVersion: second.version, acknowledgeDuplicate: false });
     expect(blocked.status).toBe(409);
     expect(blocked.body.error.code).toBe("POSSIBLE_DUPLICATE");
-    expect(
-      blocked.body.error.details.candidates.map((c: { id: string }) => c.id),
-    ).toContain(first.id);
+    expect(blocked.body.error.details.candidates.map((c: { id: string }) => c.id)).toContain(
+      first.id,
+    );
 
     // El aviso no consumió número ni versión: misma expectedVersion, clave nueva.
     const acknowledged = await request(app)
@@ -414,9 +414,7 @@ describe("B6.4: POST /api/v1/invoices/:id/submit", () => {
       .send({});
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe("ALREADY_ACCEPTED");
-    expect(again.body.error.details.confirmationCode).toBe(
-      first.body.attempt.confirmationCode,
-    );
+    expect(again.body.error.details.confirmationCode).toBe(first.body.attempt.confirmationCode);
   });
 
   it("PENDING fresco → 409 SUBMISSION_IN_PROGRESS", async () => {
