@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://RENDER_API_URL_PLACEHOLDER.onrender.com/api/:path*"
+      "destination": "https://dmaia-fullstack-technical-assessment.onrender.com/api/:path*"
     }
   ]
 }
