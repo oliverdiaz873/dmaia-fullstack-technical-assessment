@@ -1,5 +1,5 @@
 import { apiRequest } from "../../lib/api/client";
-import type { CreateOrderResponse } from "../../lib/api/types";
+import type { CreateOrderResponse, OrderDetailResponse } from "../../lib/api/types";
 
 /**
  * Interpretación real del pedido (`POST /api/v1/orders`): el backend
@@ -12,4 +12,9 @@ export function createOrder(rawText: string, idempotencyKey: string): Promise<Cr
     body: { rawText },
     idempotencyKey,
   });
+}
+
+/** Pedido completo por id (único lugar donde el DTO expone `rawText`). */
+export function getOrder(id: string, signal?: AbortSignal): Promise<OrderDetailResponse> {
+  return apiRequest<OrderDetailResponse>(`/api/v1/orders/${id}`, { signal });
 }
