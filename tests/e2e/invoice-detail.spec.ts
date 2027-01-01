@@ -258,6 +258,27 @@ test("editar y guardar: PATCH con versión vigente y totales que manda el servid
   expect(body).not.toHaveProperty("totalCents");
 });
 
+test("borrador con cambios sin guardar: no se puede confirmar hasta guardar", async ({ page }) => {
+  const updated = baseInvoice({ version: 2 });
+  await mockInvoice(page, DRAFT, { updatedInvoice: updated });
+  await gotoDetail(page, "inv-draft");
+
+  const openConfirm = page.getByTestId("btn-open-confirm");
+  await expect(openConfirm).toBeEnabled();
+
+  // Dirty: el botón se deshabilita y se explica que hay que guardar primero.
+  await page.getByTestId("line-quantity-0").fill("3");
+  await expect(openConfirm).toBeDisabled();
+  await expect(page.getByText(/guarda primero para confirmar/i)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Tras guardar, la confirmación vuelve a estar disponible.
+  await page.getByTestId("btn-save").click();
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible();
+  await expect(openConfirm).toBeEnabled();
+  await expect(page.getByText(/guarda primero para confirmar/i)).toHaveCount(0);
+});
+
 test("validación en cliente: descripción vacía no envía PATCH", async ({ page }) => {
   const { patchBodies } = await mockInvoice(page, DRAFT);
   await gotoDetail(page, "inv-draft");
@@ -296,7 +317,7 @@ test("ACCEPTED: inmutable con código de confirmación visible", async ({ page }
   await mockInvoice(page, ACCEPTED);
   await gotoDetail(page, "inv-accepted");
 
-  await expect(page.getByText("SIM-0001-op1")).toBeVisible();
+  await expect(page.getByText("SIM-0001-op1").first()).toBeVisible();
   await expect(page.getByTestId("f-customer")).toBeDisabled();
   await expect(page.getByTestId("btn-save")).toHaveCount(0);
 });

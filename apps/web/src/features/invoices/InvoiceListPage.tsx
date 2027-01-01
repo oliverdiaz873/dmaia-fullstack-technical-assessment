@@ -54,6 +54,9 @@ export function InvoiceListPage() {
     async (signal?: AbortSignal) => {
       const seq = ++seqRef.current;
       const isCurrent = () => seq === seqRef.current && !signal?.aborted;
+      // Si había un «Cargar más» en vuelo, su respuesta quedará descartada
+      // por la secuencia; el indicador tampoco debe quedar bloqueado.
+      setLoadingMore(false);
       setLoadError(null);
       try {
         const res = await listInvoices(
@@ -79,6 +82,7 @@ export function InvoiceListPage() {
     setOffset(0);
     setHasMore(false);
     setMoreError(null);
+    setLoadingMore(false);
     void loadFirst(controller.signal);
     return () => controller.abort();
   }, [loadFirst]);

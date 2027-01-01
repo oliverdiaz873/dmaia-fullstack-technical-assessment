@@ -100,6 +100,9 @@ export function InvoiceDetailPage() {
   const [formErrors, setFormErrors] = useState<InvoiceFormErrors>({ lineErrors: [] });
   const [saveError, setSaveError] = useState<unknown>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Elemento que abrió el diálogo de confirmación: el foco vuelve a él al
+  // cerrar (se captura en el clic, antes de que el diálogo robe el foco).
+  const [confirmOpener, setConfirmOpener] = useState<HTMLElement | null>(null);
   const [dupCandidates, setDupCandidates] = useState<DuplicateCandidate[] | null>(null);
   const [ackDuplicate, setAckDuplicate] = useState(false);
   const [confirmError, setConfirmError] = useState<unknown>(null);
@@ -128,6 +131,7 @@ export function InvoiceDetailPage() {
       setFormErrors({ lineErrors: [] });
       setSaveError(null);
       setConfirmOpen(false);
+      setConfirmOpener(null);
       setDupCandidates(null);
       setAckDuplicate(false);
       setConfirmError(null);
@@ -314,6 +318,8 @@ export function InvoiceDetailPage() {
     setDupCandidates(null);
     setAckDuplicate(false);
     setConfirmError(null);
+    // Capturar el opener ANTES de montar el diálogo (autoFocus le robaría el foco).
+    setConfirmOpener(document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setConfirmOpen(true);
   };
 
@@ -511,7 +517,7 @@ export function InvoiceDetailPage() {
                 data-testid="f-customer"
                 type="text"
                 value={form.customerName}
-                disabled={!editable || pending}
+                disabled={!editable || anyLifecyclePending}
                 maxLength={200}
                 autoComplete="organization"
                 aria-invalid={formErrors.customer ? true : undefined}
@@ -544,7 +550,7 @@ export function InvoiceDetailPage() {
                       value={option.value}
                       data-testid={`tax-${option.value.toLowerCase()}`}
                       checked={form.taxMode === option.value}
-                      disabled={!editable || pending}
+                      disabled={!editable || anyLifecyclePending}
                       className="h-[17px] w-[17px] accent-brand-700"
                       onChange={() => setForm({ ...form, taxMode: option.value })}
                     />
@@ -562,7 +568,7 @@ export function InvoiceDetailPage() {
             <InvoiceLinesEditor
               lines={form.lines}
               taxMode={form.taxMode}
-              disabled={!editable || pending}
+              disabled={!editable || anyLifecyclePending}
               lineErrors={formErrors.lineErrors}
               onChange={(lines) => setForm({ ...form, lines })}
               onAdd={handleAddLine}
@@ -662,15 +668,22 @@ export function InvoiceDetailPage() {
 
             <div className="mt-4 grid gap-2.5 border-t border-line pt-4">
               {invoice.status === "DRAFT" && (
-                <Button
-                  variant="primary"
-                  data-testid="btn-open-confirm"
-                  disabled={anyLifecyclePending}
-                  onClick={openConfirm}
-                  className="w-full"
-                >
-                  Confirmar factura
-                </Button>
+                <>
+                  <Button
+                    variant="primary"
+                    data-testid="btn-open-confirm"
+                    disabled={anyLifecyclePending || dirty}
+                    onClick={openConfirm}
+                    className="w-full"
+                  >
+                    Confirmar factura
+                  </Button>
+                  {dirty && !anyLifecyclePending && (
+                    <p className="text-center text-xs text-ink-3">
+                      Tienes cambios sin guardar: guarda primero para confirmar.
+                    </p>
+                  )}
+                </>
               )}
               {invoice.status === "CONFIRMED" && (
                 <Button
@@ -708,7 +721,7 @@ export function InvoiceDetailPage() {
                     variant="primary"
                     data-testid="btn-resubmit"
                     loading={pendingSubmit}
-                    disabled={anyLifecyclePending}
+                    disabled={anyLifecyclePending || dirty}
                     onClick={handleSubmit}
                     className="w-full"
                   >
@@ -761,6 +774,7 @@ export function InvoiceDetailPage() {
 
       <ConfirmInvoiceDialog
         open={confirmOpen}
+        opener={confirmOpener}
         invoice={invoice}
         candidates={dupCandidates}
         acknowledge={ackDuplicate}

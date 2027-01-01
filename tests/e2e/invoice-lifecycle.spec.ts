@@ -485,6 +485,100 @@ test("rechazada: reenvío sin cambios muestra NO_CORRECTION_MADE; tras corregir 
   expect(captured.submit).toHaveLength(2);
 });
 
+test("REJECTED con cambios sin guardar: el reenvío exige guardar primero", async ({ page }) => {
+  const rejected = draftInvoice({
+    id: "inv-rej-dirty",
+    orderId: "ord-rej-dirty",
+    number: 4,
+    status: "REJECTED",
+    customerNameSnapshot: "Taller Mota",
+    version: 4,
+    confirmedAt: "2027-01-01T10:05:00Z",
+    lastRejectionReason: "Falta describir el servicio",
+    lines: [
+      {
+        id: "ln-6",
+        description: "horas de servicio",
+        quantity: 3,
+        unitPriceCents: 120000,
+        discountBps: 0,
+        sortOrder: 0,
+      },
+    ],
+  });
+  const { captured } = await mockFlow(page, rejected, {
+    submitResults: [
+      {
+        status: 201,
+        body: { attempt: attempt({ status: "REJECTED" }), invoiceStatus: "REJECTED" },
+        delayMs: 1000,
+      },
+    ],
+  });
+  await gotoFlow(page, "inv-rej-dirty");
+
+  const resubmit = page.getByTestId("btn-resubmit");
+  await expect(resubmit).toBeEnabled();
+
+  // Dirty: no se puede reenviar contenido que el servidor aún no conoce.
+  await page.getByTestId("line-description-0").fill("Montaje y reparación del motor");
+  await expect(resubmit).toBeDisabled();
+  await expect(page.getByText(/guarda primero para reenviar/i)).toBeVisible();
+
+  // Guardar habilita el reenvío; el submit en curso bloquea toda la edición
+  // para que la recarga del detalle no pueda pisar cambios locales.
+  await page.getByTestId("btn-save").click();
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible();
+  await expect(resubmit).toBeEnabled();
+
+  await resubmit.click();
+  await expect(page.getByTestId("f-customer")).toBeDisabled();
+  await expect(page.getByTestId("tax-excluded")).toBeDisabled();
+  await expect(page.getByTestId("tax-included")).toBeDisabled();
+  await expect(page.getByTestId("line-description-0")).toBeDisabled();
+  await expect(page.getByTestId("line-quantity-0")).toBeDisabled();
+  await expect(page.getByTestId("line-price-0")).toBeDisabled();
+  await expect(page.getByTestId("line-discount-0")).toBeDisabled();
+  await expect(page.getByTestId("btn-add-line")).toBeDisabled();
+  await expect(page.getByTestId("btn-delete-line-0")).toBeDisabled();
+
+  // El intento rechazado vuelve a dejar el formulario editable con los
+  // datos del servidor (sin cambios locales que perder).
+  await expect(page.getByTestId("f-customer")).toBeEnabled();
+  await expect(page.getByTestId("line-description-0")).toBeEnabled();
+  await expect(page.getByTestId("line-description-0")).toHaveValue(
+    "Montaje y reparación del motor",
+  );
+  expect(captured.submit).toHaveLength(1);
+});
+
+test("diálogo de confirmación: captura el opener y restaura el foco al cerrar", async ({
+  page,
+}) => {
+  await mockFlow(page, draftInvoice());
+  await gotoFlow(page);
+
+  const opener = page.getByTestId("btn-open-confirm");
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: /Confirmar factura/ });
+  await expect(dialog).toBeVisible();
+
+  // El foco arranca dentro del diálogo (tabindex trap + autofocus).
+  await expect(dialog.getByRole("button", { name: "Cancelar" })).toBeFocused();
+
+  // Escape cierra (sin confirmar) y devuelve el foco al botón que abrió.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  // Reabrir y cancelar con el botón hace lo mismo.
+  await opener.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancelar" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
 test("SUBMISSION_IN_PROGRESS: aviso claro y recarga manual disponible", async ({ page }) => {
   const { captured } = await mockFlow(
     page,

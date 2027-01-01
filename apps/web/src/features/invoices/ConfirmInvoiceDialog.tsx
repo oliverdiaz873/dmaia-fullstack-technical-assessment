@@ -9,6 +9,11 @@ import { formatDateTime } from "./AttemptList";
 
 export interface ConfirmInvoiceDialogProps {
   open: boolean;
+  /**
+   * Elemento que abrió el diálogo (capturado en el clic, antes de que el
+   * `autoFocus` interno mueva el foco). Al cerrar, el foco vuelve a él.
+   */
+  opener?: HTMLElement | null;
   invoice: InvoiceDetail;
   /** Candidatas del 409 `POSSIBLE_DUPLICATE` (del error, no del GET). */
   candidates: DuplicateCandidate[] | null;
@@ -28,6 +33,7 @@ export interface ConfirmInvoiceDialogProps {
  */
 export function ConfirmInvoiceDialog({
   open,
+  opener,
   invoice,
   candidates,
   acknowledge,
@@ -38,14 +44,24 @@ export function ConfirmInvoiceDialog({
   onCancel,
 }: ConfirmInvoiceDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Refs para que el efecto de ciclo de vida ( Escape / trap / foco ) se
+  // suscriba una sola vez por apertura y no se re-ejecute en cada render.
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
+    // El opener llega ya capturado desde el clic; el fallback cubre usos
+    // sin prop (p. ej. apertura programática).
+    openerRef.current =
+      opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (!pending) onCancel();
+        if (!pendingRef.current) onCancelRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -67,9 +83,11 @@ export function ConfirmInvoiceDialog({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      previouslyFocused?.focus?.();
+      const restoreTo = openerRef.current;
+      openerRef.current = null;
+      restoreTo?.focus?.();
     };
-  }, [open, pending, onCancel]);
+  }, [open, opener]);
 
   if (!open) return null;
 

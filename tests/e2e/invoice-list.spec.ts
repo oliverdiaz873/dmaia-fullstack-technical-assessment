@@ -123,6 +123,57 @@ test("cargar más agrega la segunda página sin duplicar y se detiene al final",
   expect(calls[calls.length - 1]).toEqual({ status: null, limit: "20", offset: "20" });
 });
 
+test("cargar más retrasado + cambio de filtro: la respuesta antigua no contamina el nuevo listado", async ({
+  page,
+}) => {
+  const calls: Array<{ status: string | null; offset: string | null }> = [];
+  await page.route(/\/api\/v1\/invoices(\?.*)?$/, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const status = url.searchParams.get("status");
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    calls.push({ status, offset: url.searchParams.get("offset") });
+    const filtered = status ? ALL.filter((i) => i.status === status) : ALL;
+    const items = filtered.slice(offset, offset + limit);
+    // La segunda página del filtro ALL se retrasa para poder cambiar de filtro en vuelo.
+    if (!status && offset === 20) await new Promise((r) => setTimeout(r, 900));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items, limit, offset }),
+    });
+  });
+  await gotoList(page);
+  await expect(page.getByTestId("hist-row")).toHaveCount(20);
+
+  // «Cargar más» queda en vuelo; cambiar de filtro inicia una nueva consulta.
+  await page.getByTestId("btn-load-more").click();
+  await page.getByTestId("filter-ACCEPTED").click();
+  await expect(page.getByTestId("hist-row")).toHaveCount(2);
+  await expect(page.getByTestId("hist-row").first()).toContainText("Muebles Sol");
+
+  // Cuando la respuesta antigua llega, no se agrega al listado del nuevo filtro.
+  await page.waitForTimeout(1200);
+  await expect(page.getByTestId("hist-row")).toHaveCount(2);
+  await expect(page.getByText("Cliente 21", { exact: true })).toHaveCount(0);
+
+  // El indicador de carga no queda bloqueado: al volver a ALL, «Cargar más»
+  // vuelve a estar disponible y funcional.
+  await page.getByTestId("filter-ALL").click();
+  await expect(page.getByTestId("hist-row")).toHaveCount(20);
+  const loadMore = page.getByTestId("btn-load-more");
+  await expect(loadMore).toBeVisible();
+  await expect(loadMore).toBeEnabled();
+  await expect(loadMore).not.toHaveAttribute("aria-busy", "true");
+  await loadMore.click();
+  await expect(page.getByTestId("hist-row")).toHaveCount(25);
+
+  // StrictMode dispara la carga inicial dos veces en dev: buscar la llamada
+  // «load more» por offset en lugar de fiarse del orden exacto.
+  expect(calls).toContainEqual({ status: null, offset: "20" });
+  expect(calls.some((c) => c.status === "ACCEPTED")).toBe(true);
+});
+
 test("sin resultados ofrece limpiar filtros y restaura el listado", async ({ page }) => {
   const calls = await mockList(page);
   await gotoList(page);
