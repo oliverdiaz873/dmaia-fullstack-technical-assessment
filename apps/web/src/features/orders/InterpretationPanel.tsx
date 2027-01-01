@@ -111,11 +111,11 @@ export function InterpretationPanel({ view }: { view: OrderResultView | null }) 
         </div>
 
         <Link to={`/invoices/${invoice.id}`} className={buttonClassName("primary", "mt-4 w-full")}>
-          Revisar borrador <span aria-hidden="true">→</span>
+          Ver detalle provisional <span aria-hidden="true">→</span>
         </Link>
         <p className="mt-2 text-xs text-ink-3">
-          El borrador ya quedó guardado en el servidor con estos totales. Revísalo y corrígelo antes
-          de confirmar.
+          El borrador ya quedó guardado en el servidor con estos totales. Su revisión y edición
+          estarán disponibles en la siguiente etapa.
         </p>
       </div>
     );

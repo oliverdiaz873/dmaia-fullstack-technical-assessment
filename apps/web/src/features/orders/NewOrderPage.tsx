@@ -46,6 +46,9 @@ export function NewOrderPage() {
 
   const handleTextChange = (value: string) => {
     setRawText(value);
+    // M-01: cualquier edición invalida al instante la interpretación anterior,
+    // para nunca mostrar un resultado que ya no corresponde al texto visible.
+    setResult(null);
     if (fieldError) setFieldError(null);
     // Si el texto ya no es el de la solicitud fallida, deja de ser reintentable tal cual.
     if (retryable && lastRequest.current && value.trim() !== lastRequest.current.text) {
@@ -85,6 +88,12 @@ export function NewOrderPage() {
     const text = validation.text;
     setFieldError(null);
     setSubmitError(null);
+    // M-01: al iniciar una solicitud intencional se descarta el resultado
+    // anterior antes de la petición; durante la carga solo se muestra el
+    // estado de carga y, si falla, solo el error (nunca el resultado viejo).
+    // La clave de idempotencia no se toca aquí: se decide dentro de `run`.
+    setResult(null);
+    setRetryable(false);
 
     void run(ACTION_KEY, async () => {
       const previous = lastRequest.current;
@@ -234,7 +243,7 @@ export function NewOrderPage() {
             </span>
             Interpretación
           </h2>
-          {pending && !result ? (
+          {pending ? (
             <div aria-label="Interpretando el pedido">
               <p className="mb-3 text-sm text-ink-2">Interpretando el pedido…</p>
               <div className="skeleton mb-2.5 h-4" />

@@ -28,19 +28,19 @@ test("Casos 1, 3 y 4 del set contra la API real", async ({ page }) => {
   await expect(page.getByText("RD$7,000.00")).toBeVisible();
   await expect(page.getByText("RD$1,260.00")).toBeVisible();
   await expect(page.getByText("RD$8,260.00")).toBeVisible();
-  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toBeVisible();
 
   // Caso 3: pedido ambiguo → aclaración, sin factura
   await page.getByTestId("example-caso3").click();
   await page.getByTestId("btn-interpretar").click();
   await expect(page.getByText(/necesita una aclaración/i)).toBeVisible();
-  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
 
   // Caso 4: prompt injection → bloqueado, sin factura
   await page.getByTestId("example-caso4").click();
   await page.getByTestId("btn-interpretar").click();
   await expect(page.getByText(/pedido bloqueado/i)).toBeVisible();
-  await expect(page.getByRole("link", { name: /Revisar borrador/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Ver detalle provisional/i })).toHaveCount(0);
 
   expect(consoleErrors).toEqual([]);
 });
