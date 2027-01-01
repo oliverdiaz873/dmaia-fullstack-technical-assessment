@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { InvoiceDetail } from "../../lib/api/types";
 import {
+  AMOUNT_OVERFLOW_MESSAGE,
+  formErrorsFromIssues,
   formFromInvoice,
   hasInvoiceFormErrors,
   isInvoiceFormDirty,
@@ -180,6 +182,82 @@ describe("isInvoiceFormDirty (comparación semántica contra el último DTO)", (
     const form = formFromInvoice(invoice());
     form.lines[0]!.quantityText = "";
     expect(isInvoiceFormDirty(invoice(), form)).toBe(true);
+  });
+});
+
+describe("formErrorsFromIssues (422 del servidor → errores visibles)", () => {
+  it("mapea campos conocidos a su error de campo", () => {
+    const errors = formErrorsFromIssues(
+      [
+        { path: "customerName", code: "custom", message: "Cliente inválido" },
+        { path: "lines.1.quantity", code: "too_small", message: "Cantidad inválida" },
+      ],
+      2,
+    );
+    expect(errors.customer).toBe("Cliente inválido");
+    expect(errors.lineErrors[1]?.quantity).toBe("Cantidad inválida");
+    expect(hasInvoiceFormErrors(errors)).toBe(true);
+  });
+
+  it("desbordamiento de cálculo (lineTotalCents) no se descarta: error visible en la línea", () => {
+    const errors = formErrorsFromIssues(
+      [
+        {
+          path: "lines.0.lineTotalCents",
+          code: "too_big",
+          message: "Number must be less than or equal to 2147483647",
+        },
+      ],
+      2,
+    );
+    expect(errors.lineErrors[0]?.price).toBe(AMOUNT_OVERFLOW_MESSAGE);
+    expect(hasInvoiceFormErrors(errors)).toBe(true);
+  });
+
+  it.each(["subtotalCents", "itbisCents", "totalCents"])(
+    "desbordamiento en %s se muestra como error general comprensible",
+    (path) => {
+      const errors = formErrorsFromIssues([{ path, code: "too_big", message: "too big" }], 2);
+      expect(errors.lines).toBe(AMOUNT_OVERFLOW_MESSAGE);
+      expect(hasInvoiceFormErrors(errors)).toBe(true);
+    },
+  );
+
+  it("una ruta desconocida nunca deja el formulario sin error visible", () => {
+    const errors = formErrorsFromIssues(
+      [{ path: "algoRaro", code: "custom", message: "Problema inesperado" }],
+      2,
+    );
+    expect(errors.lines).toBe("Problema inesperado");
+    expect(hasInvoiceFormErrors(errors)).toBe(true);
+  });
+
+  it("sin issues no inventa errores", () => {
+    const errors = formErrorsFromIssues([], 2);
+    expect(hasInvoiceFormErrors(errors)).toBe(false);
+  });
+});
+
+describe("límite contractual de 100 líneas", () => {
+  it("100 líneas son válidas y 101 no", () => {
+    const line = {
+      key: "k",
+      description: "x",
+      quantityText: "1",
+      priceText: "1.00",
+      discountPercentText: "0",
+    };
+    const at100: InvoiceFormState = {
+      customerName: "Cliente",
+      taxMode: "EXCLUDED",
+      lines: Array.from({ length: 100 }, (_, i) => ({ ...line, key: `k-${i}` })),
+    };
+    expect(validateInvoiceForm(at100).lines).toBeUndefined();
+    const at101: InvoiceFormState = {
+      ...at100,
+      lines: [...at100.lines, { ...line, key: "k-100" }],
+    };
+    expect(validateInvoiceForm(at101).lines).toMatch(/100/);
   });
 });
 

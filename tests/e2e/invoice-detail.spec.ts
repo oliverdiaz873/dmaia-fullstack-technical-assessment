@@ -134,6 +134,7 @@ interface MockOpts {
   getSequence?: AnyObj[];
   onPatch?: (body: AnyObj) => { status: number; body: unknown };
   updatedInvoice?: AnyObj;
+  patchDelayMs?: number;
 }
 
 async function mockInvoice(page: Page, invoice: AnyObj, opts: MockOpts = {}) {
@@ -144,6 +145,7 @@ async function mockInvoice(page: Page, invoice: AnyObj, opts: MockOpts = {}) {
     if (req.method() === "PATCH") {
       const body = req.postDataJSON() as AnyObj;
       patchBodies.push(body);
+      if (opts.patchDelayMs) await new Promise((resolve) => setTimeout(resolve, opts.patchDelayMs));
       if (opts.onPatch) {
         const res = opts.onPatch(body);
         return fulfillJson(route, res.body, res.status);
@@ -325,6 +327,154 @@ test("VERSION_CONFLICT: ofrece recargar y la recarga adopta la versión del serv
   await page.getByTestId("btn-reload-invoice").click();
   await expect(page.getByTestId("f-customer")).toHaveValue("Muebles Sol RD");
   await expect(page.getByTestId("editor-version")).toHaveText("v2");
+});
+
+test("PATCH en curso: toda la edición queda deshabilitada hasta que responde", async ({ page }) => {
+  const updated = baseInvoice({ version: 2 });
+  await mockInvoice(page, DRAFT, { patchDelayMs: 1200, updatedInvoice: updated });
+  await gotoDetail(page, "inv-draft");
+
+  await page.getByTestId("line-quantity-0").fill("3");
+  await page.getByTestId("btn-save").click();
+
+  await expect(page.getByTestId("f-customer")).toBeDisabled();
+  await expect(page.getByTestId("tax-excluded")).toBeDisabled();
+  await expect(page.getByTestId("tax-included")).toBeDisabled();
+  await expect(page.getByTestId("line-description-0")).toBeDisabled();
+  await expect(page.getByTestId("line-quantity-0")).toBeDisabled();
+  await expect(page.getByTestId("line-price-0")).toBeDisabled();
+  await expect(page.getByTestId("btn-add-line")).toBeDisabled();
+  await expect(page.getByTestId("btn-delete-line-0")).toBeDisabled();
+  await expect(page.getByTestId("btn-save")).toBeDisabled();
+
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible();
+  await expect(page.getByTestId("f-customer")).not.toBeDisabled();
+  await expect(page.getByTestId("line-quantity-0")).not.toBeDisabled();
+});
+
+test("cambio de factura durante una carga: no aparece la anterior ni se guarda el recurso equivocado", async ({
+  page,
+}) => {
+  const patchUrls: string[] = [];
+  const invoiceA = baseInvoice({
+    id: "inv-a",
+    orderId: "ord-a",
+    customerNameSnapshot: "Cliente A",
+  });
+  const invoiceB = baseInvoice({
+    id: "inv-b",
+    orderId: "ord-b",
+    customerNameSnapshot: "Cliente B",
+  });
+  const orderFor = (invoice: AnyObj, rawText: string) => ({
+    order: {
+      id: invoice.orderId,
+      status: "DRAFT_CREATED",
+      warnings: [],
+      clarificationNote: null,
+      createdAt: "2027-01-01T10:00:00Z",
+      rawText,
+      invoiceId: invoice.id,
+    },
+    invoice: {
+      id: invoice.id,
+      status: invoice.status,
+      number: invoice.number,
+      customerNameSnapshot: invoice.customerNameSnapshot,
+      taxMode: invoice.taxMode,
+      subtotalCents: invoice.subtotalCents,
+      itbisCents: invoice.itbisCents,
+      totalCents: invoice.totalCents,
+      version: invoice.version,
+    },
+  });
+  await page.route("**/api/v1/invoices/inv-a", async (route) => {
+    if (route.request().method() === "PATCH") {
+      patchUrls.push(route.request().url());
+      return fulfillJson(route, { invoice: { ...invoiceA, version: 2 } });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return fulfillJson(route, { invoice: invoiceA, possibleDuplicateOf: [], attempts: [] });
+  });
+  await page.route("**/api/v1/invoices/inv-b", async (route) => {
+    if (route.request().method() === "PATCH") {
+      patchUrls.push(route.request().url());
+      return fulfillJson(route, { invoice: { ...invoiceB, version: 2 } });
+    }
+    return fulfillJson(route, { invoice: invoiceB, possibleDuplicateOf: [], attempts: [] });
+  });
+  await page.route("**/api/v1/orders/ord-a", async (route) =>
+    fulfillJson(route, orderFor(invoiceA, "Pedido original A")),
+  );
+  await page.route("**/api/v1/orders/ord-b", async (route) =>
+    fulfillJson(route, orderFor(invoiceB, "Pedido original B")),
+  );
+
+  const navigateSpa = (path: string) =>
+    page.evaluate(
+      `() => { window.history.pushState({}, "", "${path}"); window.dispatchEvent(new PopStateEvent("popstate")); }`,
+    );
+
+  await page.goto("/invoices/inv-b");
+  await expect(page.getByTestId("f-customer")).toHaveValue("Cliente B");
+
+  // Navegar a A (lenta) aísla el estado: nada de B visible ni editable.
+  await navigateSpa("/invoices/inv-a");
+  await expect(page.getByTestId("f-customer")).toHaveCount(0);
+  await expect(page.getByText("Pedido original B")).toHaveCount(0);
+
+  // Volver a B antes de que A responda: la respuesta tardía de A no debe imponerse.
+  await navigateSpa("/invoices/inv-b");
+  await expect(page.getByTestId("f-customer")).toHaveValue("Cliente B");
+  await page.waitForTimeout(1500);
+  await expect(page.getByTestId("f-customer")).toHaveValue("Cliente B");
+  expect(page.url()).toContain("/invoices/inv-b");
+
+  // Guardar desde la URL vigente modifica B, nunca A.
+  await page.getByTestId("line-quantity-0").fill("5");
+  await page.getByTestId("btn-save").click();
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible();
+  expect(patchUrls).toHaveLength(1);
+  expect(patchUrls[0]).toContain("/api/v1/invoices/inv-b");
+});
+
+test("422 por desbordamiento: el error se muestra y no desaparece en silencio", async ({
+  page,
+}) => {
+  const { patchBodies } = await mockInvoice(page, DRAFT, {
+    onPatch: () => ({
+      status: 422,
+      body: {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "La solicitud no superó la validación.",
+          details: {
+            issues: [
+              {
+                path: "lines.0.lineTotalCents",
+                code: "too_big",
+                message: "Number must be less than or equal to 2147483647",
+              },
+              {
+                path: "totalCents",
+                code: "too_big",
+                message: "Number must be less than or equal to 2147483647",
+              },
+            ],
+          },
+        },
+      },
+    }),
+  });
+  await gotoDetail(page, "inv-draft");
+
+  await page.getByTestId("line-quantity-0").fill("1000000");
+  await page.getByTestId("btn-save").click();
+
+  await expect(page.getByText(/superan el límite permitido/).first()).toBeVisible();
+  expect(patchBodies).toHaveLength(1);
+  await expect(page.getByTestId("btn-save")).not.toBeDisabled();
+  await expect(page.getByText(/Borrador guardado/)).toHaveCount(0);
 });
 
 test("sin desbordamiento horizontal en el detalle en los cinco tamaños", async ({ page }) => {
