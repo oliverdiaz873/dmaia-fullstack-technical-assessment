@@ -12,6 +12,20 @@ interface ErrorEnvelope {
   error?: { code?: unknown; message?: unknown; details?: unknown };
 }
 
+/**
+ * Fallo de transporte (al enviar o al leer el cuerpo): el servidor pudo
+ * haber procesado la solicitud, así que la UI conserva la clave de
+ * idempotencia y reintenta la misma petición en vez de crear un duplicado.
+ */
+function toNetworkError(cause: unknown): ApiError {
+  return new ApiError(
+    0,
+    "NETWORK_ERROR",
+    "No se pudo contactar el servidor. Revisa tu conexión e inténtalo de nuevo.",
+    cause instanceof Error ? { cause: cause.message } : undefined,
+  );
+}
+
 function parseJson(text: string): unknown {
   if (text.trim().length === 0) return undefined;
   try {
@@ -41,15 +55,21 @@ export async function apiRequest<T>(path: string, init: ApiRequestInit = {}): Pr
       signal: init.signal,
     });
   } catch (cause) {
-    throw new ApiError(
-      0,
-      "NETWORK_ERROR",
-      "No se pudo contactar el servidor. Revisa tu conexión e inténtalo de nuevo.",
-      cause instanceof Error ? { cause: cause.message } : undefined,
-    );
+    throw toNetworkError(cause);
   }
 
-  const payload = parseJson(await response.text());
+  // La lectura del cuerpo también es transporte: si se interrumpe a mitad
+  // (el servidor ya pudo guardar el recurso), se clasifica igual que un
+  // fallo de red para conservar la clave de idempotencia. Solo las
+  // respuestas de error cuyo cuerpo sí se lee siguen el camino HTTP válido.
+  let responseText: string;
+  try {
+    responseText = await response.text();
+  } catch (cause) {
+    throw toNetworkError(cause);
+  }
+
+  const payload = parseJson(responseText);
   if (!response.ok) {
     const envelope = (payload ?? {}) as ErrorEnvelope;
     const code = typeof envelope.error?.code === "string" ? envelope.error.code : "INTERNAL_ERROR";

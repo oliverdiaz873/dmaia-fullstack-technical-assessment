@@ -9,22 +9,39 @@ export interface FieldProps {
   /** `id` del control asociado (para `htmlFor` y `aria-describedby`). */
   htmlFor?: string;
   hint?: ReactNode;
+  /** Id opcional del párrafo de ayuda (para `aria-describedby` del control). */
+  hintId?: string;
   error?: ReactNode;
+  /** Id opcional del párrafo de error (para `aria-describedby` del control). */
+  errorId?: string;
   className?: string;
   children: ReactNode;
 }
 
 /** Campo de formulario: etiqueta, control, ayuda y error enlazados por los ids que pase la página. */
-export function Field({ label, htmlFor, hint, error, className = "", children }: FieldProps) {
+export function Field({
+  label,
+  htmlFor,
+  hint,
+  hintId,
+  error,
+  errorId,
+  className = "",
+  children,
+}: FieldProps) {
   return (
     <div className={`mb-4 ${className}`}>
       <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-bold text-brand-950">
         {label}
       </label>
       {children}
-      {hint && <p className="mt-1 text-xs text-ink-3">{hint}</p>}
+      {hint && (
+        <p id={hintId} className="mt-1 text-xs text-ink-3">
+          {hint}
+        </p>
+      )}
       {error && (
-        <p role="alert" className="mt-1 text-xs font-semibold text-err">
+        <p id={errorId} role="alert" className="mt-1 text-xs font-semibold text-err">
           {error}
         </p>
       )}
