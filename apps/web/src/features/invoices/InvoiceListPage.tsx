@@ -202,19 +202,24 @@ export function InvoiceListPage() {
           </Card>
         ) : (
           <>
-            <table className="w-full border-collapse rounded-[14px] bg-white shadow-card max-md:block">
+            <table className="w-full table-fixed border-collapse rounded-[14px] bg-white shadow-card max-md:block">
               <caption className="sr-only">
                 Facturas cargadas (en móvil se muestran como tarjetas)
               </caption>
+              <colgroup className="max-md:hidden">
+                <col className="w-[12%]" />
+                <col className="w-[34%]" />
+                <col className="w-[20%]" />
+                <col className="w-[18%]" />
+                <col className="w-[16%]" />
+              </colgroup>
               <thead className="max-md:sr-only">
                 <tr>
-                  {["N.º", "Cliente", "Fecha", "Estado", "Total", "Acción"].map((heading, i) => (
+                  {["N.º", "Cliente", "Estado", "Total", "Acción"].map((heading) => (
                     <th
                       key={heading}
                       scope="col"
-                      className={`border-b-2 border-line bg-[#f8fafc] px-3.5 py-3 text-left text-[11.5px] font-extrabold tracking-[0.08em] text-ink-3 uppercase ${
-                        i === 3 ? "" : i === 5 ? "text-right" : ""
-                      }`}
+                      className="border-b-2 border-line bg-[#f8fafc] px-3.5 py-3 text-left text-[11.5px] font-extrabold tracking-[0.08em] text-ink-3 uppercase"
                     >
                       {heading}
                       {heading === "Acción" && <span className="sr-only">Ver detalle</span>}
@@ -249,16 +254,11 @@ export function InvoiceListPage() {
                       </span>
                       <span className="font-bold text-brand-950">
                         {invoice.customerNameSnapshot}
+                        <span className="sr-only">
+                          {" "}
+                          · creada el {formatDateTime(invoice.createdAt)}
+                        </span>
                       </span>
-                    </td>
-                    <td
-                      data-label="Fecha"
-                      className="flex items-center justify-between gap-3.5 border-b border-line px-3.5 py-2.5 text-sm md:table-cell md:border-b"
-                    >
-                      <span className="text-[11.5px] font-bold tracking-[0.06em] text-ink-3 uppercase md:hidden">
-                        Fecha
-                      </span>
-                      <span>{formatDateTime(invoice.createdAt)}</span>
                     </td>
                     <td
                       data-label="Estado"

@@ -117,7 +117,7 @@ async function mockFlow(page: Page, initial: AnyObj, opts: FlowOpts = {}) {
   const confirmQueue = [...(opts.confirmResults ?? [])];
   const submitQueue = [...(opts.submitResults ?? [])];
 
-  await page.route(`**/api/v1/invoices/${initial.id}`, async (route) => {
+  await page.route(new RegExp(`/api/v1/invoices/${initial.id}(/.*)?$`), async (route) => {
     const req = route.request();
     const method = req.method();
     if (method === "PATCH") {

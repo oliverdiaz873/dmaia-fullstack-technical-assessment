@@ -8,12 +8,28 @@ import { Field, controlClassName } from "../../components/ui/Field";
 import { StatusPill } from "../../components/ui/StatusPill";
 import { useToast } from "../../components/ui/Toast";
 import { usePendingAction } from "../../hooks/use-pending-action";
-import { ApiError, describeApiError, getValidationIssues } from "../../lib/api/errors";
-import type { Attempt, InvoiceDetail, OrderDetail, PossibleDuplicate } from "../../lib/api/types";
+import {
+  ApiError,
+  describeApiError,
+  getConfirmationCode,
+  getDuplicateCandidates,
+  getValidationIssues,
+} from "../../lib/api/errors";
+import { newIdempotencyKey } from "../../lib/api/idempotency";
+import { RetainedKeyStore, requestFingerprint } from "../../lib/api/retained-request";
+import type {
+  Attempt,
+  DuplicateCandidate,
+  InvoiceDetail,
+  InvoiceDetailResponse,
+  OrderDetail,
+  PossibleDuplicate,
+} from "../../lib/api/types";
 import { formatCents, formatInvoiceNumber, previewTotals } from "../../lib/money";
 import { getOrder } from "../orders/api";
 import { AttemptList, formatDateTime } from "./AttemptList";
-import { getInvoiceDetail, patchInvoice } from "./api";
+import { getInvoiceDetail, patchInvoice, confirmInvoice, submitInvoice } from "./api";
+import { ConfirmInvoiceDialog } from "./ConfirmInvoiceDialog";
 import { InvoiceLinesEditor } from "./InvoiceLinesEditor";
 import {
   formErrorsFromIssues,
@@ -29,6 +45,8 @@ import {
 } from "./invoice-form";
 
 const SAVE_ACTION = "patch-invoice";
+const CONFIRM_ACTION = "confirm-invoice";
+const SUBMIT_ACTION = "submit-invoice";
 
 function StepTitle({ n, children }: { n: number; children: string }) {
   return (
@@ -81,6 +99,13 @@ export function InvoiceDetailPage() {
   const [form, setForm] = useState<InvoiceFormState | null>(null);
   const [formErrors, setFormErrors] = useState<InvoiceFormErrors>({ lineErrors: [] });
   const [saveError, setSaveError] = useState<unknown>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [dupCandidates, setDupCandidates] = useState<DuplicateCandidate[] | null>(null);
+  const [ackDuplicate, setAckDuplicate] = useState(false);
+  const [confirmError, setConfirmError] = useState<unknown>(null);
+  const [submitError, setSubmitError] = useState<unknown>(null);
+  const [confirmRetained] = useState(() => new RetainedKeyStore());
+  const [submitRetained] = useState(() => new RetainedKeyStore());
   const newLineCounter = useRef(0);
   // Secuencia de cargas: cada `load` (montaje, cambio de `id` o reintento
   // manual) la incrementa; solo la última puede aplicar su resultado. Junto
@@ -102,6 +127,11 @@ export function InvoiceDetailPage() {
       setOrderLoadFailed(false);
       setFormErrors({ lineErrors: [] });
       setSaveError(null);
+      setConfirmOpen(false);
+      setDupCandidates(null);
+      setAckDuplicate(false);
+      setConfirmError(null);
+      setSubmitError(null);
       setLoading(true);
       setLoadError(null);
       try {
@@ -148,6 +178,9 @@ export function InvoiceDetailPage() {
     [invoice, form],
   );
   const pending = invoice ? isPending(`${SAVE_ACTION}:${invoice.id}`) : false;
+  const pendingConfirm = invoice ? isPending(`${CONFIRM_ACTION}:${invoice.id}`) : false;
+  const pendingSubmit = invoice ? isPending(`${SUBMIT_ACTION}:${invoice.id}`) : false;
+  const anyLifecyclePending = pending || pendingConfirm || pendingSubmit;
 
   const preview = useMemo(() => {
     if (!invoice || !form || !editable) return null;
@@ -200,6 +233,8 @@ export function InvoiceDetailPage() {
     ? " · confirmada " + formatDateTime(invoice.confirmedAt)
     : "";
   const saveInfo = saveError ? describeApiError(saveError) : null;
+  const submitInfo = submitError ? describeApiError(submitError) : null;
+  const submitCode = getConfirmationCode(submitError);
   const saveCode = saveError instanceof ApiError ? saveError.code : null;
   const canReloadAfterSaveError = saveCode === "VERSION_CONFLICT" || saveCode === "NETWORK_ERROR";
 
@@ -250,6 +285,128 @@ export function InvoiceDetailPage() {
           // Sin ningún error visible tras el mapeo: tratar como error general.
         }
         setSaveError(error);
+      }
+    });
+  };
+
+  /** Adopta una respuesta de detalle completa (factura, intentos, duplicados y formulario). */
+  const applyDetailResponse = (res: InvoiceDetailResponse) => {
+    setInvoice(res.invoice);
+    setAttempts(res.attempts);
+    setPossibleDuplicates(res.possibleDuplicateOf);
+    setForm(formFromInvoice(res.invoice));
+    setFormErrors({ lineErrors: res.invoice.lines.map(() => ({})) });
+  };
+
+  /** Re-lee el detalle tras confirmar/enviar; ignora el resultado si la secuencia cambió. */
+  const refreshDetail = async (seqAtStart: number): Promise<boolean> => {
+    try {
+      const fresh = await getInvoiceDetail(invoice.id);
+      if (loadSeqRef.current !== seqAtStart) return false;
+      applyDetailResponse(fresh);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const openConfirm = () => {
+    setDupCandidates(null);
+    setAckDuplicate(false);
+    setConfirmError(null);
+    setConfirmOpen(true);
+  };
+
+  const handleConfirm = () => {
+    const fingerprint = requestFingerprint(invoice.id, invoice.version, ackDuplicate);
+    setConfirmError(null);
+    void run(`${CONFIRM_ACTION}:${invoice.id}`, async () => {
+      const seqAtStart = loadSeqRef.current;
+      const key = confirmRetained.peek(fingerprint) ?? newIdempotencyKey("confirm");
+      confirmRetained.retain(key, fingerprint);
+      try {
+        const res = await confirmInvoice(
+          invoice.id,
+          { expectedVersion: invoice.version, acknowledgeDuplicate: ackDuplicate || undefined },
+          key,
+        );
+        confirmRetained.clear();
+        if (loadSeqRef.current !== seqAtStart) return;
+        setInvoice(res.invoice);
+        setForm(formFromInvoice(res.invoice));
+        setFormErrors({ lineErrors: res.invoice.lines.map(() => ({})) });
+        setConfirmOpen(false);
+        setDupCandidates(null);
+        setAckDuplicate(false);
+        showToast(
+          `Factura ${formatInvoiceNumber(res.invoice.number)} confirmada. Ya puedes enviarla.`,
+          "success",
+        );
+        await refreshDetail(seqAtStart);
+      } catch (error) {
+        if (loadSeqRef.current !== seqAtStart) return;
+        if (!(error instanceof ApiError && error.code === "NETWORK_ERROR")) {
+          confirmRetained.clear();
+        }
+        if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE") {
+          setDupCandidates(getDuplicateCandidates(error));
+          setAckDuplicate(false);
+          setConfirmError(null);
+          return;
+        }
+        if (error instanceof ApiError && error.code === "VERSION_CONFLICT") {
+          setConfirmOpen(false);
+          setSaveError(error);
+          return;
+        }
+        setConfirmError(error);
+      }
+    });
+  };
+
+  const handleSubmit = () => {
+    const fingerprint = requestFingerprint(invoice.id, invoice.version);
+    setSubmitError(null);
+    void run(`${SUBMIT_ACTION}:${invoice.id}`, async () => {
+      const seqAtStart = loadSeqRef.current;
+      const key = submitRetained.peek(fingerprint) ?? newIdempotencyKey("submit");
+      submitRetained.retain(key, fingerprint);
+      try {
+        const res = await submitInvoice(invoice.id, { expectedVersion: invoice.version }, key);
+        submitRetained.clear();
+        if (loadSeqRef.current !== seqAtStart) return;
+        const renewed = await refreshDetail(seqAtStart);
+        const att = res.attempt;
+        if (att.status === "ACCEPTED") {
+          showToast(`Aceptada ✓ Código ${att.confirmationCode ?? ""}`, "success");
+        } else if (att.status === "REJECTED") {
+          showToast(`Rechazada: ${att.rejectionReason ?? "motivo no especificado"}`, "error");
+        } else if (att.status === "NO_RESPONSE") {
+          showToast("Sin respuesta: envío incierto. Puedes reintentar sin duplicar.", "error");
+        }
+        if (!renewed && loadSeqRef.current === seqAtStart) {
+          setSubmitError(
+            new ApiError(
+              0,
+              "NETWORK_ERROR",
+              "El envío se procesó, pero no se pudo recargar la factura. Pulsa «Recargar factura».",
+            ),
+          );
+        }
+      } catch (error) {
+        if (loadSeqRef.current !== seqAtStart) return;
+        if (!(error instanceof ApiError && error.code === "NETWORK_ERROR")) {
+          submitRetained.clear();
+        }
+        setSubmitError(error);
+        if (
+          error instanceof ApiError &&
+          (error.code === "ALREADY_ACCEPTED" ||
+            error.code === "SUBMISSION_IN_PROGRESS" ||
+            error.code === "STATE_UNCERTAIN")
+        ) {
+          await refreshDetail(seqAtStart);
+        }
       }
     });
   };
@@ -491,7 +648,7 @@ export function InvoiceDetailPage() {
                   variant="primary"
                   data-testid="btn-save"
                   loading={pending}
-                  disabled={!dirty || pending}
+                  disabled={!dirty || anyLifecyclePending}
                   onClick={handleSave}
                   className="w-full"
                 >
@@ -502,9 +659,117 @@ export function InvoiceDetailPage() {
                 )}
               </div>
             )}
+
+            <div className="mt-4 grid gap-2.5 border-t border-line pt-4">
+              {invoice.status === "DRAFT" && (
+                <Button
+                  variant="primary"
+                  data-testid="btn-open-confirm"
+                  disabled={anyLifecyclePending}
+                  onClick={openConfirm}
+                  className="w-full"
+                >
+                  Confirmar factura
+                </Button>
+              )}
+              {invoice.status === "CONFIRMED" && (
+                <Button
+                  variant="primary"
+                  data-testid="btn-submit"
+                  loading={pendingSubmit}
+                  disabled={anyLifecyclePending}
+                  onClick={handleSubmit}
+                  className="w-full"
+                >
+                  Enviar al servicio simulado
+                </Button>
+              )}
+              {invoice.status === "SUBMISSION_UNCERTAIN" && (
+                <>
+                  <Button
+                    variant="primary"
+                    data-testid="btn-retry-submit"
+                    loading={pendingSubmit}
+                    disabled={anyLifecyclePending}
+                    onClick={handleSubmit}
+                    className="w-full"
+                  >
+                    Reintentar sin duplicar
+                  </Button>
+                  <p className="text-xs text-ink-3">
+                    Se reintenta la misma operación externa, sin editar el contenido ni crear otra
+                    factura.
+                  </p>
+                </>
+              )}
+              {invoice.status === "REJECTED" && (
+                <>
+                  <Button
+                    variant="primary"
+                    data-testid="btn-resubmit"
+                    loading={pendingSubmit}
+                    disabled={anyLifecyclePending}
+                    onClick={handleSubmit}
+                    className="w-full"
+                  >
+                    Reenviar tras corregir
+                  </Button>
+                  <p className="text-xs text-ink-3">
+                    {dirty
+                      ? "Tienes cambios sin guardar: guarda primero para reenviar el contenido corregido."
+                      : "Si aún no guardaste una corrección, el servidor puede rechazar el reenvío sin cambios."}
+                  </p>
+                </>
+              )}
+              {invoice.status === "ACCEPTED" && invoice.confirmationCode && (
+                <p className="text-sm text-ok">
+                  <strong>Aceptada</strong> · Código{" "}
+                  <code className="rounded bg-[#f0f4f8] px-1.5 py-0.5 font-mono text-xs">
+                    {invoice.confirmationCode}
+                  </code>
+                </p>
+              )}
+              {submitInfo && (
+                <Alert variant="error" title={submitInfo.title}>
+                  <p>{submitInfo.message}</p>
+                  {submitCode && (
+                    <p className="mt-1 text-[13px]">
+                      Código de confirmación:{" "}
+                      <code className="rounded bg-white/60 px-1.5 py-0.5 font-mono text-xs">
+                        {submitCode}
+                      </code>
+                    </p>
+                  )}
+                  {submitInfo.hint && (
+                    <p className="mt-1 text-[13px] opacity-90">{submitInfo.hint}</p>
+                  )}
+                </Alert>
+              )}
+              <Button
+                variant="ghost"
+                data-testid="btn-reload-detail"
+                disabled={anyLifecyclePending}
+                onClick={() => void load()}
+                className="w-full"
+              >
+                Recargar factura
+              </Button>
+            </div>
           </Card>
         </div>
       </div>
+
+      <ConfirmInvoiceDialog
+        open={confirmOpen}
+        invoice={invoice}
+        candidates={dupCandidates}
+        acknowledge={ackDuplicate}
+        onAcknowledgeChange={setAckDuplicate}
+        pending={pendingConfirm}
+        errorInfo={confirmError ? describeApiError(confirmError) : null}
+        onConfirm={handleConfirm}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </div>
   );
 }

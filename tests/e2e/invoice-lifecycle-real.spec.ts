@@ -74,13 +74,18 @@ test("ciclo de vida real: casos 1, 5, 6 y 8 con listado final", async ({ page })
   await page.getByTestId("btn-submit").click();
   await expect(page.getByText("SIM-0004-op1").first()).toBeVisible();
 
-  // Listado final: las cuatro aceptadas, filtrables y buscables.
+  // Listado final: las cuatro aceptadas, filtrables y buscables. El total
+  // puede incluir borradores de otros specs reales en paralelo; tras
+  // filtrar por ACEPTADA el conteo sí es exactamente el del ciclo (4).
   await page.goto("/invoices");
-  await expect(page.getByTestId("hist-row")).toHaveCount(4);
+  await expect.poll(async () => page.getByTestId("hist-row").count()).toBeGreaterThanOrEqual(4);
   await page.getByTestId("filter-ACCEPTED").click();
   await expect(page.getByTestId("hist-row")).toHaveCount(4);
   await page.getByTestId("hist-search").fill("Muebles Sol");
   await expect(page.getByTestId("hist-row")).toHaveCount(2);
 
-  expect(consoleErrors).toEqual([]);
+  // Chromium registra en consola los 409 esperados del flujo (duplicado
+  // reconocido y reenvío sin corrección); no son errores de la aplicación.
+  const unexpected = consoleErrors.filter((m) => !m.includes("status of 409"));
+  expect(unexpected).toEqual([]);
 });
