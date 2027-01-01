@@ -26,3 +26,7 @@ playwright-report/
 # excluidos del historial público de GitHub por decisión del autor)
 docs/Prueba*Pasante Full Stack.pdf
 docs/Set de pruebas - Pasante Full Stack.xlsx
+
+# Prototipos exploratorios locales: no forman parte del producto ni deben
+# publicarse en el despliegue del frontend.
+prototypes/
