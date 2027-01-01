@@ -100,7 +100,7 @@ test("respuesta con factura: muestra el resumen del servidor y enlaza al detalle
     );
   await page.getByTestId("btn-interpretar").click();
 
-  await expect(page.getByText("Muebles Sol")).toBeVisible();
+  await expect(page.getByText("Muebles Sol", { exact: true })).toBeVisible();
   await expect(page.getByText("RD$7,000.00")).toBeVisible();
   await expect(page.getByText("RD$8,260.00")).toBeVisible();
   const link = page.getByRole("link", { name: /Revisar borrador/i });
@@ -215,7 +215,7 @@ test("nueva solicitud intencional tras editar usa una clave nueva", async ({ pag
     .getByTestId("order-text")
     .fill("Factúrale a Muebles Sol 1 mesa a RD$4,000, más ITBIS.");
   await page.getByTestId("btn-interpretar").click();
-  await expect(page.getByText("Muebles Sol")).toBeVisible();
+  await expect(page.getByText("Muebles Sol", { exact: true })).toBeVisible();
 
   expect(captured).toHaveLength(2);
   expect(captured[0]?.idempotencyKey).toBeTruthy();

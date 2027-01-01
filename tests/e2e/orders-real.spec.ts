@@ -24,7 +24,7 @@ test("Casos 1, 3 y 4 del set contra la API real", async ({ page }) => {
   // Caso 1: Muebles Sol → borrador con totales del servidor 7,000.00 / 1,260.00 / 8,260.00
   await page.getByTestId("example-caso1").click();
   await page.getByTestId("btn-interpretar").click();
-  await expect(page.getByText("Muebles Sol")).toBeVisible();
+  await expect(page.getByText("Muebles Sol", { exact: true })).toBeVisible();
   await expect(page.getByText("RD$7,000.00")).toBeVisible();
   await expect(page.getByText("RD$1,260.00")).toBeVisible();
   await expect(page.getByText("RD$8,260.00")).toBeVisible();
