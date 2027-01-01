@@ -1,6 +1,6 @@
 # Diseño de la API — Etapa 2.1 (definitivo)
 
-> **Estado: contratos definitivos de diseño. Implementado: `GET /api/health`, la fundación HTTP (B6.1) y los endpoints de pedidos y facturas de B6.2/B6.3 (`POST/GET /api/v1/orders*`, `GET /api/v1/invoices*`, `GET …/submissions`, `PATCH /api/v1/invoices/:id`). Pendientes de B6.4: `POST …/confirm` y `POST …/submit`.** Diseño de datos asociado: [database-design.md](database-design.md).
+> **Estado: contratos definitivos de diseño, API de negocio implementada por completo (B6.1–B6.5): `GET /api/health`, fundación HTTP, `POST/GET /api/v1/orders*`, `GET /api/v1/invoices*`, `GET …/submissions`, `PATCH /api/v1/invoices/:id`, `POST …/confirm` y `POST …/submit`.** Diseño de datos asociado: [database-design.md](database-design.md).
 
 ## Convenciones
 
@@ -85,6 +85,8 @@ Lista resumida (id, number, cliente snapshot, totales, status, versión) / detal
 - Replay con la misma clave HTTP y mismo `confirmationRequestHash` → `200` la misma factura; hash distinto → 409 `IDEMPOTENCY_KEY_REUSED`.
 - Nota (B4): tras un `REJECTED` corregido con PATCH, la `signatureHash` cambia y el `confirmationRequestHash` almacenado conserva la del contenido original → un replay de la clave de confirmación devuelve `IDEMPOTENCY_KEY_REUSED` (la factura ya no es re-confirmable; semántica aprobada, no un bug).
 
+**Implementado (B6.4):** el header `Idempotency-Key` se mapea a `idempotencyKey` del servicio (alcance global por endpoint); el body `.strict()` solo admite `expectedVersion` y `acknowledgeDuplicate`. La respuesta es siempre `200` —tanto en confirmación nueva como en replay— con `{invoice}` detalle completo (`number`, `status:"CONFIRMED"`, `confirmedAt`, `duplicateAcknowledged`). `POSSIBLE_DUPLICATE` responde 409 con `details.candidates` **sin** persistir la clave ni consumir número/versión: el reintento válido lleva `acknowledgeDuplicate:true` y una **clave HTTP nueva** (mismo `expectedVersion`). Reutilizar la misma clave con `acknowledgeDuplicate` distinto produce `IDEMPOTENCY_KEY_REUSED` porque el flag forma parte del `confirmationRequestHash`.
+
 ### `POST /api/v1/invoices/:id/submit` (enviar / reintentar / recuperar)
 ```json
 // Headers: Idempotency-Key: <uuid> (opcional en el contrato; el web envía uno nuevo por cada acción)
@@ -116,6 +118,8 @@ Contenido divergente durante el envío: PATCH y submit están serializados por e
   "invoiceStatus": "ACCEPTED" }
 ```
 Los resultados `REJECTED`/`NO_RESPONSE` también responden `201` con su `attempt.status` y `rejectionReason`/`responseDetail` (son resultados de negocio, informados al usuario, no errores HTTP). El `payloadHash` de un reintento debe igualar el de su operación; si no → 409 `EXTERNAL_KEY_PAYLOAD_CONFLICT` sin llamar al simulador.
+
+**Implementado (B6.4):** el header `Idempotency-Key` se mapea a `clientRequestKey` del servicio (**alcance por factura**, a diferencia de confirmación donde es global); sin header no hay deduplicación HTTP — cada solicitud llega al servicio y la protege la clave externa y las guardas de estado. La respuesta es `{attempt, invoiceStatus}` —no la factura completa— con `attempt` serializado por `serializeAttempt` (`201` creación, `200` replay). La recuperación de `SUBMISSION_UNCERTAIN` (último intento `NO_RESPONSE`) crea un intento nuevo con la **misma clave externa**: el ledger responde `replayedByExternalService:true` sin reprocesar. Diferencias clave vs. confirmación: aquí el replay devuelve el intento almacenado aunque la factura haya cambiado de estado después, y la clave es por factura (la misma clave en otra factura es una operación independiente).
 
 ### `GET /api/v1/invoices/:id/submissions`
 Historial completo ordenado por `sentAt`: cada intento con `id`, `externalIdempotencyKey`, `attemptNumber`, `status`, `payloadHash`, códigos/motivos, `sentAt/respondedAt`. Intentos de una misma operación comparten clave externa; una corrección post-rechazo muestra clave nueva. **Implementado (B6.3)** como `{items:[…]}` en orden cronológico (`sentAt` asc).
