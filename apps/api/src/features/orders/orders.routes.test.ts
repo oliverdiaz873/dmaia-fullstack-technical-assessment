@@ -109,6 +109,7 @@ describe("B6.2: POST /api/v1/orders", () => {
 
     expect(res.status).toBe(201);
     expect(res.body.order.status).toBe("DRAFT_CREATED");
+    expect(res.body.order.warnings).toEqual([]);
     expect(res.body.invoice.status).toBe("DRAFT");
     expect(res.body.invoice.lines.length).toBeGreaterThan(0);
     await trackOrderAndInvoice(res.body.order.id);
