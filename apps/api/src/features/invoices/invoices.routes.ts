@@ -13,6 +13,7 @@ import {
   confirmInvoiceHttpSchema,
   listInvoicesQuerySchema,
   patchInvoiceHttpSchema,
+  submitInvoiceHttpSchema,
 } from "./http.schemas.js";
 import { confirmInvoice } from "./confirm.service.js";
 import {
@@ -21,6 +22,7 @@ import {
   listInvoices,
   patchInvoice,
 } from "./invoices.service.js";
+import { submitInvoice } from "./submission.service.js";
 import { listAttemptsByInvoice } from "./invoices.repository.js";
 
 /**
@@ -75,4 +77,17 @@ invoicesRouter.post("/:id/confirm", async (req, res) => {
   });
   // El contrato responde 200 tanto en confirmación nueva como en replay.
   res.json({ invoice: serializeInvoiceDetail(result.invoice) });
+});
+
+invoicesRouter.post("/:id/submit", async (req, res) => {
+  const id = resourceIdParamSchema.parse(req.params.id);
+  const body = submitInvoiceHttpSchema.parse(req.body ?? {});
+  const result = await submitInvoice(id, {
+    expectedVersion: body.expectedVersion,
+    clientRequestKey: parseIdempotencyKey(req),
+  });
+  res.status(result.replayed ? 200 : 201).json({
+    attempt: serializeAttempt(result.attempt),
+    invoiceStatus: result.invoice.status,
+  });
 });
