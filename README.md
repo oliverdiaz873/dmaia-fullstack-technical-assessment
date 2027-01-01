@@ -17,6 +17,7 @@ Aplicación web de **facturación asistida por IA**: una persona escribe un pedi
 ## Contenido
 
 - [Arquitectura lógica](#arquitectura-lógica)
+- [Estructura modular del backend](#estructura-modular-del-backend-feature-based-architecture)
 - [Arquitectura de despliegue](#arquitectura-de-despliegue)
 - [Stack tecnológico](#stack-tecnológico)
 - [Funcionalidades](#funcionalidades)
@@ -80,6 +81,39 @@ flowchart LR
 - El **servicio externo** es una simulación dentro del propio backend (no hay conexión a la DGII): persiste su ledger en Neon.
 
 Detalle del plan y comandos en [docs/development/deployment.md](docs/development/deployment.md).
+
+## Estructura modular del backend (Feature-Based Architecture)
+
+El backend (`apps/api/src`) se organiza **por funcionalidades**: cada feature agrupa su transporte HTTP, lógica de negocio, acceso a datos y contratos en un mismo módulo, en lugar de separar por capas técnicas.
+
+```text
+apps/api/src/
+  app.ts                  # Aplica middlewares y monta los routers de features
+  index.ts                # Arranque del servidor (lee PORT)
+  features/
+    errors.ts             # Catálogo de DomainError con códigos estables
+    ai-parser/            # Interpretación determinista de pedidos (parser puro)
+    customers/            # Acceso a clientes (normalización de nombres)
+    orders/               # Pedidos: rutas, servicio, repositorio, DTOs
+    invoices/             # Facturas: rutas, servicios, repositorio, DTOs, firmas
+    external-integration/ # Servicio externo de facturación simulado (ledger)
+  lib/
+    prisma.ts             # Singleton de PrismaClient
+    http/                 # Utilidades HTTP transversales
+```
+
+| Módulo | Responsabilidad | Organización interna |
+|---|---|---|
+| `features/orders` | Ciclo de pedidos: recibe `rawText`, orquesta parser + persistencia, idempotencia HTTP | `orders.routes.ts` (Express) · `orders.service.ts` (orquestación) · `orders.repository.ts` (Prisma) · `http.schemas.ts` / `http.dto.ts` (contratos Zod y serialización) |
+| `features/invoices` | Facturas: borrador editable, confirmación con numeración, envío al servicio externo, historial de intentos | `invoices.routes.ts` · `invoices.service.ts` + `confirm.service.ts` + `submission.service.ts` · `invoices.repository.ts` · `invoice-payload.ts` / `invoices.signature.ts` · `schemas.ts` + `http.schemas.ts` + `http.dto.ts` |
+| `features/ai-parser` | Parser determinista puro de lenguaje natural → `ParseOrderResult` (sin persistencia ni efectos) | `ai-parser.service.ts` (lógica) · `ai-parser.schemas.ts` (contrato Zod del resultado) |
+| `features/customers` | Búsqueda/creación de clientes por nombre normalizado (evita duplicados) | `customers.repository.ts` |
+| `features/external-integration` | Simulador del servicio externo de facturación: ledger `SimulatedExternalOperation` con idempotencia por clave externa | `simulator.ts` |
+| `features/errors.ts` | Jerarquía `DomainError` con códigos estables (`IDEMPOTENCY_KEY_REUSED`, `INVOICE_NOT_FOUND`, …) que la capa HTTP traduce a status | — |
+| `lib/prisma.ts` | Instancia única de `PrismaClient` (compartida en desarrollo, sin fugas en tests) | — |
+| `lib/http` | Piezas transversales: `error-handler.ts` (sobre `{error:{code,message}}` sin stack traces), `idempotency-key.ts`, `pagination.ts`, `params.ts` | — |
+
+Reglas implícitas del diseño: las rutas solo hacen transporte y validación; los servicios contienen las reglas de negocio y las transacciones; los repositorios encapsulan Prisma; los schemas Zod se dividen entre contratos de servicio (`schemas.ts`) y contratos HTTP más estrictos (`http.schemas.ts`, que rechazan campos no declarados).
 
 ## Stack tecnológico
 
