@@ -16,6 +16,7 @@ import { AttemptList, formatDateTime } from "./AttemptList";
 import { getInvoiceDetail, patchInvoice } from "./api";
 import { InvoiceLinesEditor } from "./InvoiceLinesEditor";
 import {
+  formErrorsFromIssues,
   formFromInvoice,
   hasInvoiceFormErrors,
   isInvoiceFormDirty,
@@ -55,31 +56,6 @@ function fieldIdForError(errors: InvoiceFormErrors, form: InvoiceFormState): str
   return undefined;
 }
 
-/** Errores 422 del servidor (`details.issues`) → errores por campo del formulario. */
-function formErrorsFromIssues(error: unknown, form: InvoiceFormState): InvoiceFormErrors | null {
-  const issues = getValidationIssues(error);
-  if (issues.length === 0) return null;
-  const errors: InvoiceFormErrors = { lineErrors: form.lines.map(() => ({})) };
-  for (const issue of issues) {
-    if (issue.path === "customerName") errors.customer = issue.message;
-    else if (issue.path === "lines") errors.lines = issue.message;
-    else {
-      const match = /^lines\.(\d+)\.(description|quantity|unitPriceCents|discountBps)$/.exec(
-        issue.path,
-      );
-      if (match) {
-        const index = Number(match[1]);
-        const target = errors.lineErrors[index] ?? (errors.lineErrors[index] = {});
-        if (match[2] === "description") target.description = issue.message;
-        else if (match[2] === "quantity") target.quantity = issue.message;
-        else if (match[2] === "unitPriceCents") target.price = issue.message;
-        else target.discount = issue.message;
-      }
-    }
-  }
-  return errors;
-}
-
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
@@ -106,15 +82,31 @@ export function InvoiceDetailPage() {
   const [formErrors, setFormErrors] = useState<InvoiceFormErrors>({ lineErrors: [] });
   const [saveError, setSaveError] = useState<unknown>(null);
   const newLineCounter = useRef(0);
+  // Secuencia de cargas: cada `load` (montaje, cambio de `id` o reintento
+  // manual) la incrementa; solo la última puede aplicar su resultado. Junto
+  // al AbortController esto aísla el estado cuando cambia la factura en URL.
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
       if (!id) return;
+      const seq = ++loadSeqRef.current;
+      const isCurrent = () => seq === loadSeqRef.current && !signal?.aborted;
+      // Aislamiento inmediato: nada de la factura anterior queda visible ni
+      // editable mientras carga la nueva (también en reintentos manuales).
+      setInvoice(null);
+      setForm(null);
+      setAttempts([]);
+      setPossibleDuplicates([]);
+      setOrder(null);
+      setOrderLoadFailed(false);
+      setFormErrors({ lineErrors: [] });
+      setSaveError(null);
       setLoading(true);
       setLoadError(null);
       try {
         const res = await getInvoiceDetail(id, signal);
-        if (signal?.aborted) return;
+        if (!isCurrent()) return;
         setInvoice(res.invoice);
         setAttempts(res.attempts);
         setPossibleDuplicates(res.possibleDuplicateOf);
@@ -123,21 +115,21 @@ export function InvoiceDetailPage() {
         setSaveError(null);
         try {
           const orderRes = await getOrder(res.invoice.orderId, signal);
-          if (!signal?.aborted) {
+          if (isCurrent()) {
             setOrder(orderRes.order);
             setOrderLoadFailed(false);
           }
         } catch (orderError) {
-          if (!signal?.aborted && !isAbortError(orderError)) {
+          if (isCurrent() && !isAbortError(orderError)) {
             setOrder(null);
             setOrderLoadFailed(true);
           }
         }
       } catch (error) {
-        if (signal?.aborted || isAbortError(error)) return;
+        if (!isCurrent() || isAbortError(error)) return;
         setLoadError(error);
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (isCurrent()) setLoading(false);
       }
     },
     [id],
@@ -222,8 +214,14 @@ export function InvoiceDetailPage() {
     setFormErrors({ lineErrors: form.lines.map(() => ({})) });
     setSaveError(null);
     void run(`${SAVE_ACTION}:${invoice.id}`, async () => {
+      // Secuencia/factura de partida: si la URL cambió durante el guardado,
+      // la respuesta (que pertenece a la factura anterior) no se aplica
+      // sobre la pantalla actual.
+      const seqAtSave = loadSeqRef.current;
+      const isCurrentSave = () => loadSeqRef.current === seqAtSave;
       try {
         const res = await patchInvoice(invoice.id, toPatchBody(invoice.version, form));
+        if (!isCurrentSave()) return;
         setInvoice(res.invoice);
         setForm(formFromInvoice(res.invoice));
         setFormErrors({ lineErrors: res.invoice.lines.map(() => ({})) });
@@ -233,20 +231,23 @@ export function InvoiceDetailPage() {
         );
         try {
           const fresh = await getInvoiceDetail(invoice.id);
+          if (!isCurrentSave()) return;
           setAttempts(fresh.attempts);
           setPossibleDuplicates(fresh.possibleDuplicateOf);
         } catch {
           // No fatal: el guardado ya quedó adoptado de la respuesta PATCH.
         }
       } catch (error) {
+        if (!isCurrentSave()) return;
         if (error instanceof ApiError && error.code === "VALIDATION_ERROR") {
-          const mapped = formErrorsFromIssues(error, form);
-          if (mapped) {
+          const mapped = formErrorsFromIssues(getValidationIssues(error), form.lines.length);
+          if (hasInvoiceFormErrors(mapped)) {
             setFormErrors(mapped);
             const targetId = fieldIdForError(mapped, form);
             if (targetId) document.getElementById(targetId)?.focus();
             return;
           }
+          // Sin ningún error visible tras el mapeo: tratar como error general.
         }
         setSaveError(error);
       }
@@ -353,7 +354,7 @@ export function InvoiceDetailPage() {
                 data-testid="f-customer"
                 type="text"
                 value={form.customerName}
-                disabled={!editable}
+                disabled={!editable || pending}
                 maxLength={200}
                 autoComplete="organization"
                 aria-invalid={formErrors.customer ? true : undefined}
@@ -386,7 +387,7 @@ export function InvoiceDetailPage() {
                       value={option.value}
                       data-testid={`tax-${option.value.toLowerCase()}`}
                       checked={form.taxMode === option.value}
-                      disabled={!editable}
+                      disabled={!editable || pending}
                       className="h-[17px] w-[17px] accent-brand-700"
                       onChange={() => setForm({ ...form, taxMode: option.value })}
                     />
@@ -404,7 +405,7 @@ export function InvoiceDetailPage() {
             <InvoiceLinesEditor
               lines={form.lines}
               taxMode={form.taxMode}
-              disabled={!editable}
+              disabled={!editable || pending}
               lineErrors={formErrors.lineErrors}
               onChange={(lines) => setForm({ ...form, lines })}
               onAdd={handleAddLine}

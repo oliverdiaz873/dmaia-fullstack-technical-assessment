@@ -411,9 +411,16 @@ test("cambio de factura durante una carga: no aparece la anterior ni se guarda e
   );
 
   const navigateSpa = (path: string) =>
-    page.evaluate(
-      `() => { window.history.pushState({}, "", "${path}"); window.dispatchEvent(new PopStateEvent("popstate")); }`,
-    );
+    page.evaluate((target: string) => {
+      type WinLike = {
+        history: { pushState: (state: unknown, title: string, url: string) => void };
+        dispatchEvent: (event: unknown) => boolean;
+        PopStateEvent: new (type: string) => unknown;
+      };
+      const w = (globalThis as unknown as { window: WinLike }).window;
+      w.history.pushState({}, "", target);
+      w.dispatchEvent(new w.PopStateEvent("popstate"));
+    }, path);
 
   await page.goto("/invoices/inv-b");
   await expect(page.getByTestId("f-customer")).toHaveValue("Cliente B");

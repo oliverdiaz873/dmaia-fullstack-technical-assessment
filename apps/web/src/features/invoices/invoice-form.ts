@@ -40,6 +40,68 @@ export interface InvoiceFormErrors {
   lineErrors: LineFormErrors[];
 }
 
+/** Límite contractual de líneas por factura (esquema `draftLinesArraySchema`). */
+export const MAX_INVOICE_LINES = 100;
+
+/** Mensaje comprensible cuando el cálculo del servidor desborda el entero de 32 bits. */
+export const AMOUNT_OVERFLOW_MESSAGE =
+  "Los montos calculados superan el límite permitido. Reduce las cantidades o los precios e inténtalo de nuevo.";
+
+export interface ValidationIssueLike {
+  path: string;
+  code?: string;
+  message: string;
+}
+
+/**
+ * Traduce los `details.issues` de un 422 a errores visibles del formulario.
+ * Todo issue recibido queda recogido en algún error visible (campo, línea o
+ * general): los de cálculo (`lineTotalCents`, totales) muestran el mensaje
+ * de desbordamiento y cualquier ruta desconocida cae en el error general —
+ * nunca se descarta un error en silencio.
+ */
+export function formErrorsFromIssues(
+  issues: ValidationIssueLike[],
+  lineCount: number,
+): InvoiceFormErrors {
+  const errors: InvoiceFormErrors = {
+    lineErrors: Array.from({ length: lineCount }, () => ({})),
+  };
+  for (const issue of issues) {
+    if (issue.path === "customerName") {
+      errors.customer = issue.message;
+      continue;
+    }
+    if (issue.path === "lines") {
+      errors.lines = issue.message;
+      continue;
+    }
+    if (
+      issue.path === "subtotalCents" ||
+      issue.path === "itbisCents" ||
+      issue.path === "totalCents"
+    ) {
+      errors.lines = AMOUNT_OVERFLOW_MESSAGE;
+      continue;
+    }
+    const match = /^lines\.(\d+)\.(.+)$/.exec(issue.path);
+    if (match) {
+      const index = Number(match[1]);
+      const target = errors.lineErrors[index] ?? (errors.lineErrors[index] = {});
+      const field = match[2]!;
+      if (field === "description") target.description = issue.message;
+      else if (field === "quantity") target.quantity = issue.message;
+      else if (field === "unitPriceCents") target.price = issue.message;
+      else if (field === "discountBps") target.discount = issue.message;
+      else if (field === "lineTotalCents") target.price = AMOUNT_OVERFLOW_MESSAGE;
+      else errors.lines ??= issue.message;
+      continue;
+    }
+    errors.lines ??= issue.message;
+  }
+  return errors;
+}
+
 export interface PatchInvoiceBody {
   expectedVersion: number;
   customerName: string;
@@ -118,6 +180,8 @@ export function validateInvoiceForm(form: InvoiceFormState): InvoiceFormErrors {
 
   if (form.lines.length === 0) {
     errors.lines = "Agrega al menos una línea.";
+  } else if (form.lines.length > MAX_INVOICE_LINES) {
+    errors.lines = `Máximo ${MAX_INVOICE_LINES} líneas por factura (tienes ${form.lines.length}).`;
   }
 
   form.lines.forEach((line, index) => {

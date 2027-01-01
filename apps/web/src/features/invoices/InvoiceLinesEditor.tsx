@@ -191,12 +191,15 @@ export function InvoiceLinesEditor({
       <Button
         variant="soft"
         data-testid="btn-add-line"
-        disabled={disabled}
+        disabled={disabled || lines.length >= 100}
         onClick={onAdd}
         className="mt-4"
       >
         + Agregar línea
       </Button>
+      {lines.length >= 100 && (
+        <p className="mt-2 text-xs text-ink-3">Máximo de 100 líneas alcanzado.</p>
+      )}
     </div>
   );
 }
