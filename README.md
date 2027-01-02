@@ -250,7 +250,7 @@ Para el video de demostración (requisito «un error que cometió la IA, cómo l
 | Aplicación publicada | ✅ En producción (ver [Enlaces](#enlaces)) |
 | Repositorio público | ✅ GitHub, sin secretos ni datos reales |
 | Excel del set de pruebas con resultados | ✅ Los 6 casos obligatorios ejecutados en producción |
-| Video de demostración (5–8 min, «No listado») | ⏳ Pendiente de grabación |
+| Video de demostración (5–8 min, «No listado») | ✅ [Ver demostración en YouTube](https://youtu.be/Q5JINXUCrRo) |
 
 ## Documentación
 
