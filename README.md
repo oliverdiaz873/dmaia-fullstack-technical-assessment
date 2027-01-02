@@ -231,7 +231,17 @@ La mayoría de los specs E2E mockean la red en el borde (`page.route`). Los spec
 
 ## Caso de descubrimiento
 
-> **Pendiente de completar.** El enunciado pide documentar un caso adicional fuera del set de pruebas que haya revelado un fallo y su resolución. Este apartado se actualizará cuando se confirme el escenario y su evidencia; no se listan aquí los casos obligatorios ni correcciones de auditoría como sustituto.
+Caso adicional fuera del set de pruebas que reveló un fallo y su resolución:
+
+**Pérdida silenciosa de ediciones al confirmar o reenviar una factura.** En la auditoría de la etapa B7.3 se detectó que un usuario podía abrir una factura en borrador, modificar líneas o el cliente **sin guardar** y pulsar «Confirmar» (o «Reenviar» tras un rechazo): la respuesta del servidor recargaba la factura y descartaba las ediciones locales sin aviso — pérdida de trabajo del usuario. Ninguno de los ocho casos de la plantilla combina edición sin guardar con una acción del ciclo de vida.
+
+La corrección (`d7ff7e2`, PR #17) deshabilita la confirmación y todo el formulario mientras existan cambios sin guardar («guarda primero para confirmar»), y bloquea la edición durante todo el ciclo de vida — guardar, confirmar, enviar y reintentar, incluido el reenvío de facturas REJECTED. Tests E2E de regresión en `tests/e2e/invoice-lifecycle.spec.ts` («borrador con cambios sin guardar: no se puede confirmar hasta guardar», «REJECTED con cambios sin guardar: el reenvío exige guardar primero») y `tests/e2e/invoice-detail.spec.ts`.
+
+**Hallazgo adicional del mismo PR:** race condition en la paginación del listado — una respuesta de «Cargar más» en vuelo podía contaminar el listado tras cambiar de filtro y dejar el indicador de carga bloqueado. Se corrigió descartando respuestas antiguas por secuencia y liberando la guardia de acciones (`ace9fdb`), con tests E2E en `tests/e2e/invoice-list.spec.ts`.
+
+### Nota para el video — error detectado en el parser
+
+Para el video de demostración (requisito «un error que cometió la IA, cómo lo notaste y cómo lo corregiste») se usa un caso real del componente de interpretación: al escribir un precio informal con coma de miles, p. ej. `RD$1,500`, el parser simulaba una advertencia `AMBIGUOUS_AMOUNT` («monto ambiguo») aunque la coma **es** el separador de miles convencional en RD$/en-US y el monto se interpretaba correctamente — solo el punto (`RD$1.500`) es genuinamente ambiguo. La corrección (`b40b636`, PR #12) limita la advertencia al punto y añade pruebas en `packages/shared/src/money/normalize-rd-amount.test.ts` y las suites de `ai-parser`/`orders`. Se recuerda que el parser es **simulado y determinista** (no un LLM): el enunciado permite esta alternativa cuando no hay API de IA gratuita, y la integración futura con Gemini API está descrita en la sección de IA.
 
 ## Entrega
 
